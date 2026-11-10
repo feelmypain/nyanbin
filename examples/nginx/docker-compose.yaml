@@ -19,6 +19,16 @@ services:
       NYANBIN_REDIS_URL: redis://valkey:6379/
       # Required: generate once with `openssl rand -hex 32` and keep it.
       NYANBIN_BUCKET_SECRET: ${NYANBIN_BUCKET_SECRET:?set NYANBIN_BUCKET_SECRET to at least 32 random characters}
+      # Required: the address the proxy below connects from, as a /32, and
+      # nothing else. Never a whole network: every address listed here is
+      # believed when it names the visitor in X-Forwarded-For. Without it all
+      # visitors share the proxy's address and one rate-limit bucket.
+      # Docker assigns the address on first start: start once with a
+      # placeholder such as 127.0.0.1/32, read the real one with
+      # `docker compose exec proxy hostname -i`, set it, and run
+      # `docker compose up -d` again. Check it again whenever the proxy
+      # container is recreated.
+      NYANBIN_TRUSTED_PROXY_CIDRS: ${NYANBIN_TRUSTED_PROXY_CIDRS:?set NYANBIN_TRUSTED_PROXY_CIDRS to the address of the nginx proxy only, for example 172.18.0.4/32}
     depends_on:
       valkey:
         condition: service_healthy

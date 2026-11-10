@@ -4,8 +4,20 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Upgrade note
+
+- **`NYANBIN_BUCKET_SECRET` is now required.** Set it to at least 32 random characters (for example `openssl rand -hex 32`) before starting this version; the server and `nyanbin-admin` refuse to start without it. Generate it once per instance and keep it. Existing rate-limit counters and operator blocks do not carry over, because buckets are derived differently (see Changed).
+
+### Added
+
+- The web client shows `NYANBIN_BRANDING_NAME` in the header and page titles, and `NYANBIN_BRANDING_LOGO_URL` as the header logo. The logo must be served from the instance's own origin, since the page's content security policy loads no other images; a logo that cannot be loaded gives way to the built-in one. An instance that sets neither looks as before.
+
 ### Fixed
 
+- Release storage budget when notes expire. The occupancy meter only fell on delete, revoke, or a final read, so an instance that had filled up kept answering `507 storage_pressure` until the next resync, an hour later by default. Expired notes are now released on every commit; the periodic resync and `nyanbin-admin resync` remain as a reconcile, and bring notes stored by earlier versions into the new accounting.
+- Pre-release tags no longer move the `latest` container image tag.
+- `robots.txt` also keeps crawlers off `/s/` short-link pages.
+- `test/assets/AES.pdf` and `test/assets/image.jpg` are small synthetic files instead of Git LFS pointer stubs, and the third-party credits for the files they replaced are gone.
 - Apply `NYANBIN_REDIS_TIMEOUT_MS` to the Valkey connection itself. The connection manager's built-in 500 ms response timeout previously overrode any larger configured value.
 - Shut the server down on `SIGTERM`/`SIGINT` after finishing in-flight requests. As PID 1 in the container it ignored both, so every stop waited for the grace period and ended in `SIGKILL`.
 - Read every `X-Forwarded-For` header line behind a trusted proxy. A proxy that adds its own line instead of appending could leave a client-supplied line in charge of the rate-limit bucket.
@@ -18,6 +30,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ### Changed
 
+- A client bucket is an HMAC-SHA-256 of the client address under `NYANBIN_BUCKET_SECRET` instead of an unkeyed SHA-256, so a bucket seen in Valkey or in `nyanbin-admin stats` cannot be turned back into an address by hashing candidates.
+- `POST /api/notes/{id}/reveal` responses are no longer compressed. Other responses still are.
 - The shared base64url codec is table-driven; encoding and decoding a 10 MiB envelope is roughly 25–30× faster, with byte-identical output and errors.
 - Valkey scripts are prepared once per process, and a revealed envelope is no longer copied before it is serialized.
 - CI end-to-end and release jobs build only the CLI bundle on the runner.

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import prettyBytes from 'pretty-bytes'
-	import { API, NyanbinError, PROTOCOL_VERSION, buildNoteUrl, decodeBase64Url, encodeBase64Url, encryptPayload, generateSecret, hashDeleteToken, type PrivatePayload } from 'nyanbin/shared'
+	import { API, NyanbinError, PROTOCOL_VERSION, buildNoteUrl, encodeBase64Url, encryptPayload, generateSecret, hashDeleteToken, validatePortableFilename, type PrivatePayload } from 'nyanbin/shared'
 	import { locale, t } from 'svelte-intl-precompile'
 	import { status, init as reloadStatus } from '$lib/stores/status'
 	import Button from '$lib/ui/Button.svelte'
@@ -101,7 +101,10 @@
 		}
 		const attachmentNames = new Set<string>()
 		for (const file of files) {
-			if (file.name.length === 0 || file.name.length > 255 || file.name === '.' || file.name === '..' || /[\\/\0]/.test(file.name)) {
+			// Same rule the protocol enforces while encrypting: reject here, before a reservation is spent.
+			try {
+				validatePortableFilename(file.name)
+			} catch {
 				error = $t('create.errors.file_name')
 				return
 			}
@@ -120,13 +123,13 @@
 			// Password notes are keyed by the password alone; their links stay bare (no secret fragment).
 			const secret = hasPassword ? undefined : generateSecret()
 			const envelope = await encryptPayload(payload, { id: reservation.id, lifecycle: reservation.lifecycle, ...(secret === undefined ? {} : { secret }), ...(hasPassword ? { password } : {}) })
-			if (decodeBase64Url(envelope).byteLength > $status.value.limits.maxEnvelopeBytes) throw new NyanbinError('API_ERROR', 'payload_too_large')
+			if (Math.floor((envelope.length * 3) / 4) > $status.value.limits.maxEnvelopeBytes) throw new NyanbinError('payload_too_large', 'envelope exceeds the instance limit')
 			phase = 'uploading'
 			await API.commit(reservation.id, { protocol: PROTOCOL_VERSION, envelope, lifecycle: reservation.lifecycle, deleteTokenHash: await hashDeleteToken(reservation.deleteToken), ...(hasPassword ? { passwordProtected: true } : {}) })
 			result = { id: reservation.id, url: buildNoteUrl(window.location.origin, reservation.id, secret), deleteToken: reservation.deleteToken, lifecycle: reservation.lifecycle, passwordProtected: hasPassword }
 			requestAnimationFrame(() => document.querySelector<HTMLElement>('#result-title')?.focus())
 		} catch (cause) {
-			if (cause instanceof NyanbinError && (cause.message.includes('payload_too_large') || cause.message.includes('too large'))) error = $t('create.errors.too_large')
+			if (cause instanceof NyanbinError && cause.code === 'payload_too_large') error = $t('create.errors.too_large')
 			else if (cause instanceof NyanbinError && cause.code === 'NETWORK_ERROR') error = $t('create.errors.network')
 			else error = $t('create.errors.failed')
 		} finally {

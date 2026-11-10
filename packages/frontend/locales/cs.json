@@ -191,7 +191,7 @@
 		"missing_title": "Tento krátký kód nikam nevede.",
 		"missing_body": "Zpráva mohla vypršet, být zobrazena nebo zneplatněna.",
 		"invalid_title": "Tento krátký kód je neplatný.",
-		"invalid_body": "Krátké kódy mají 6 číslic, například nyan.ist/s/123456.",
+		"invalid_body": "Krátké kódy mají 6 číslic, například /s/123456.",
 		"error_title": "Vyhledání se nezdařilo.",
 		"error_body": "Síť nebo server při překladu tohoto kódu selhaly. Zkuste to znovu."
 	},

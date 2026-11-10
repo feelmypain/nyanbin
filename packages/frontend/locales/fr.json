@@ -191,7 +191,7 @@
 		"missing_title": "Ce code court ne mène nulle part.",
 		"missing_body": "La note a peut-être expiré, été consultée ou révoquée.",
 		"invalid_title": "Ce code court est invalide.",
-		"invalid_body": "Les codes courts comportent 6 chiffres, par exemple nyan.ist/s/123456.",
+		"invalid_body": "Les codes courts comportent 6 chiffres, par exemple /s/123456.",
 		"error_title": "La recherche a échoué.",
 		"error_body": "Le réseau ou le serveur a échoué lors de la résolution de ce code. Réessayez."
 	},

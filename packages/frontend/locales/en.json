@@ -191,7 +191,7 @@
 		"missing_title": "This short code points nowhere.",
 		"missing_body": "The note may have expired, been consumed, or been revoked.",
 		"invalid_title": "This short code is malformed.",
-		"invalid_body": "Short codes are 6 digits, like nyan.ist/s/123456.",
+		"invalid_body": "Short codes are 6 digits, like /s/123456.",
 		"error_title": "The lookup failed.",
 		"error_body": "The network or server failed while resolving this code. Try again."
 	},

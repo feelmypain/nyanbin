@@ -191,7 +191,7 @@
 		"missing_title": "Ten krótki kod prowadzi donikąd.",
 		"missing_body": "Notatka mogła wygasnąć, zostać odczytana lub unieważniona.",
 		"invalid_title": "Ten krótki kod jest nieprawidłowy.",
-		"invalid_body": "Krótkie kody mają 6 cyfr, na przykład nyan.ist/s/123456.",
+		"invalid_body": "Krótkie kody mają 6 cyfr, na przykład /s/123456.",
 		"error_title": "Wyszukiwanie nie powiodło się.",
 		"error_body": "Sieć lub serwer zawiodły podczas rozpoznawania tego kodu. Spróbuj ponownie."
 	},

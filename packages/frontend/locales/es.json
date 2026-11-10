@@ -191,7 +191,7 @@
 		"missing_title": "Este código corto no lleva a ninguna parte.",
 		"missing_body": "La nota puede haber caducado, haberse consumido o haberse revocado.",
 		"invalid_title": "Este código corto no es válido.",
-		"invalid_body": "Los códigos cortos tienen 6 dígitos, por ejemplo nyan.ist/s/123456.",
+		"invalid_body": "Los códigos cortos tienen 6 dígitos, por ejemplo /s/123456.",
 		"error_title": "La búsqueda falló.",
 		"error_body": "La red o el servidor fallaron al resolver este código. Inténtalo de nuevo."
 	},

@@ -191,7 +191,7 @@
 		"missing_title": "Dieser Kurzcode führt ins Leere.",
 		"missing_body": "Die Notiz ist möglicherweise abgelaufen, wurde abgerufen oder zurückgezogen.",
 		"invalid_title": "Dieser Kurzcode ist ungültig.",
-		"invalid_body": "Kurzcodes bestehen aus 6 Ziffern, etwa nyan.ist/s/123456.",
+		"invalid_body": "Kurzcodes bestehen aus 6 Ziffern, etwa /s/123456.",
 		"error_title": "Die Suche ist fehlgeschlagen.",
 		"error_body": "Netzwerk oder Server haben beim Auflösen dieses Codes versagt. Versuche es erneut."
 	},

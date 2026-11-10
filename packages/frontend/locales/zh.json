@@ -191,7 +191,7 @@
 		"missing_title": "此短代码没有指向任何内容。",
 		"missing_body": "便笺可能已过期、已被查看或已被撤销。",
 		"invalid_title": "此短代码无效。",
-		"invalid_body": "短代码为 6 位数字，例如 nyan.ist/s/123456。",
+		"invalid_body": "短代码为 6 位数字，例如 /s/123456。",
 		"error_title": "查询失败。",
 		"error_body": "解析此代码时网络或服务器出错。请重试。"
 	},

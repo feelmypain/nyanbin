@@ -191,7 +191,7 @@
 		"missing_title": "Questo codice breve non porta da nessuna parte.",
 		"missing_body": "La nota potrebbe essere scaduta, già visualizzata o revocata.",
 		"invalid_title": "Questo codice breve non è valido.",
-		"invalid_body": "I codici brevi sono composti da 6 cifre, ad esempio nyan.ist/s/123456.",
+		"invalid_body": "I codici brevi sono composti da 6 cifre, ad esempio /s/123456.",
 		"error_title": "La ricerca non è riuscita.",
 		"error_body": "La rete o il server hanno avuto un problema nel risolvere questo codice. Riprova."
 	},

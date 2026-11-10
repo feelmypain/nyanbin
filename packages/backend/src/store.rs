@@ -1,5 +1,8 @@
-use redis::aio::{ConnectionManager, ConnectionManagerConfig};
-use std::{future::Future, time::Duration};
+use redis::{
+    Script,
+    aio::{ConnectionManager, ConnectionManagerConfig},
+};
+use std::{future::Future, sync::LazyLock, time::Duration};
 use tokio::time::timeout;
 
 use crate::note::{Lifecycle, StoredInfo};
@@ -255,6 +258,18 @@ redis.call('SET', KEYS[1], ARGV[2])
 return 1
 "#;
 
+// `Script::new` hashes its source on every call; build each script once.
+static RESERVE: LazyLock<Script> = LazyLock::new(|| Script::new(RESERVE_SCRIPT));
+static COMMIT: LazyLock<Script> = LazyLock::new(|| Script::new(COMMIT_SCRIPT));
+static INFO: LazyLock<Script> = LazyLock::new(|| Script::new(INFO_SCRIPT));
+static REVEAL: LazyLock<Script> = LazyLock::new(|| Script::new(REVEAL_SCRIPT));
+static DELETE: LazyLock<Script> = LazyLock::new(|| Script::new(DELETE_SCRIPT));
+static SHORT_CREATE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_CREATE_SCRIPT));
+static SHORT_RESOLVE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_RESOLVE_SCRIPT));
+static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| Script::new(RATE_LIMIT_SCRIPT));
+static REVOKE: LazyLock<Script> = LazyLock::new(|| Script::new(REVOKE_SCRIPT));
+static RESYNC_METER: LazyLock<Script> = LazyLock::new(|| Script::new(RESYNC_METER_SCRIPT));
+
 pub const SWITCH_NAMES: [&str; 4] = [
     "writes_off",
     "short_off",
@@ -432,7 +447,7 @@ impl Store {
         let max_reads = max_reads.map(|v| v.to_string()).unwrap_or_default();
         let result: Vec<String> = self
             .timed(
-                redis::Script::new(RESERVE_SCRIPT)
+                RESERVE
                     .key(self.reservation_key(id))
                     .key(self.note_key(id))
                     .arg(expires_in.as_secs())
@@ -467,7 +482,7 @@ impl Store {
             .unwrap_or_default();
         let result: Vec<String> = self
             .timed(
-                redis::Script::new(COMMIT_SCRIPT)
+                COMMIT
                     .key(self.reservation_key(id))
                     .key(self.note_key(id))
                     .key(self.meter_key())
@@ -505,11 +520,7 @@ impl Store {
     pub async fn info(&self, id: &str) -> Result<Option<StoredInfo>, ()> {
         let mut connection = self.manager.clone();
         let values: Vec<String> = self
-            .timed(
-                redis::Script::new(INFO_SCRIPT)
-                    .key(self.note_key(id))
-                    .invoke_async(&mut connection),
-            )
+            .timed(INFO.key(self.note_key(id)).invoke_async(&mut connection))
             .await?;
         match values.first().map(String::as_str) {
             Some("missing") => Ok(None),
@@ -531,9 +542,9 @@ impl Store {
 
     pub async fn reveal(&self, id: &str) -> Result<Option<String>, ()> {
         let mut connection = self.manager.clone();
-        let values: Vec<String> = self
+        let mut values: Vec<String> = self
             .timed(
-                redis::Script::new(REVEAL_SCRIPT)
+                REVEAL
                     .key(self.note_key(id))
                     .key(self.meter_key())
                     .key(self.meter_revision_key())
@@ -542,7 +553,7 @@ impl Store {
             .await?;
         match values.first().map(String::as_str) {
             Some("missing") => Ok(None),
-            Some("ok") if values.len() == 2 => Ok(Some(values[1].clone())),
+            Some("ok") if values.len() == 2 => Ok(values.pop()),
             _ => Err(()),
         }
     }
@@ -551,7 +562,7 @@ impl Store {
         let mut connection = self.manager.clone();
         let result: String = self
             .timed(
-                redis::Script::new(DELETE_SCRIPT)
+                DELETE
                     .key(self.note_key(id))
                     .key(self.meter_key())
                     .key(self.meter_revision_key())
@@ -574,9 +585,9 @@ impl Store {
         code: &str,
     ) -> Result<ShortCreateResult, ()> {
         let mut connection = self.manager.clone();
-        let result: Vec<String> = self
+        let mut result: Vec<String> = self
             .timed(
-                redis::Script::new(SHORT_CREATE_SCRIPT)
+                SHORT_CREATE
                     .key(self.note_key(id))
                     .key(self.short_key(code))
                     .arg(candidate_hash)
@@ -588,7 +599,7 @@ impl Store {
         match result.first().map(String::as_str) {
             Some("ok") if result.len() == 1 => Ok(ShortCreateResult::Created),
             Some("exists") if result.len() == 2 => Ok(ShortCreateResult::Exists {
-                code: result[1].clone(),
+                code: result.swap_remove(1),
             }),
             Some("collision") if result.len() == 1 => Ok(ShortCreateResult::Collision),
             Some("missing") if result.len() == 1 => Ok(ShortCreateResult::Missing),
@@ -600,9 +611,9 @@ impl Store {
 
     pub async fn resolve_short(&self, code: &str) -> Result<Option<String>, ()> {
         let mut connection = self.manager.clone();
-        let values: Vec<String> = self
+        let mut values: Vec<String> = self
             .timed(
-                redis::Script::new(SHORT_RESOLVE_SCRIPT)
+                SHORT_RESOLVE
                     .key(self.short_key(code))
                     .arg(&self.prefix)
                     .invoke_async(&mut connection),
@@ -610,7 +621,7 @@ impl Store {
             .await?;
         match values.first().map(String::as_str) {
             Some("missing") if values.len() == 1 => Ok(None),
-            Some("ok") if values.len() == 2 => Ok(Some(values[1].clone())),
+            Some("ok") if values.len() == 2 => Ok(values.pop()),
             _ => Err(()),
         }
     }
@@ -621,8 +632,11 @@ impl Store {
         let disable_key = self.switch_key(check.disable_switch.unwrap_or("none"));
         let counts: Vec<i64> = self
             .timed(
-                redis::Script::new(RATE_LIMIT_SCRIPT)
-                    .key(self.rate_key(check.operation, &format!("address:{}", check.bucket)))
+                RATE_LIMIT
+                    .key(format!(
+                        "{}rate:{}:address:{}",
+                        self.prefix, check.operation, check.bucket
+                    ))
                     .key(self.rate_key(check.operation, "global"))
                     .key(self.block_key(check.bucket))
                     .key(disable_key)
@@ -780,7 +794,7 @@ impl Store {
             }
             let applied: i64 = self
                 .timed(
-                    redis::Script::new(RESYNC_METER_SCRIPT)
+                    RESYNC_METER
                         .key(self.meter_key())
                         .key(self.meter_revision_key())
                         .arg(revision)
@@ -804,7 +818,7 @@ impl Store {
         let mut connection = self.manager.clone();
         let removed: i64 = self
             .timed(
-                redis::Script::new(REVOKE_SCRIPT)
+                REVOKE
                     .key(self.note_key(id))
                     .key(self.meter_key())
                     .key(self.meter_revision_key())

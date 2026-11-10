@@ -133,6 +133,12 @@ NYANBIN_PORT=8080 \
 docker compose up -d
 ```
 
+Tagged releases are also published as a ready-built image, `ghcr.io/feelmypain/nyanbin`, for `linux/amd64` and `linux/arm64`. Its tags are the release version, the `major.minor` and `major` of that version, and `latest` for the newest stable release. To run it instead of building locally, skip `docker build` and point `NYANBIN_IMAGE` at it; replace `latest` with a version tag to stay on one release:
+
+```sh
+NYANBIN_IMAGE=ghcr.io/feelmypain/nyanbin:latest docker compose up -d
+```
+
 Then terminate TLS at a reverse proxy and forward to the selected local port. Except for loopback development, use HTTPS: it protects the application and request metadata in transit and is required for the browser cryptography APIs in normal secure contexts.
 
 ### Default Valkey behavior

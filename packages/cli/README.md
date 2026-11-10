@@ -39,14 +39,14 @@ Note: https://self-hosted.example/note/0123456789abcdefghijklmnopqrstuv#base64ur
 Delete token: base64url-creator-capability
 ```
 
-The fragment contains the random 32-byte link secret and is never sent to the server. Store the delete token separately; it cannot be recovered and is not part of the shared note URL.
+The fragment contains the random 32-byte link secret and is never sent to the server. A password-protected note prints a bare URL with no fragment: the password alone derives its key. Store the delete token separately; it cannot be recovered and is not part of the shared note URL.
 
 ## Reveal and delete
 
 ```sh
 nyanbin open 'https://self-hosted.example/note/ID#SECRET'
-printf '%s' 'second factor' | nyanbin open 'https://self-hosted.example/note/ID#SECRET' --password-stdin --all
-nyanbin open 'https://self-hosted.example/note/ID#SECRET' --password 'second factor' --all
+printf '%s' 'second factor' | nyanbin open 'https://self-hosted.example/note/ID' --password-stdin --all
+nyanbin open 'https://self-hosted.example/note/ID' --password 'second factor' --all
 nyanbin open 'https://self-hosted.example/note/ID#SECRET' --raw
 nyanbin delete 'https://self-hosted.example/note/ID#SECRET' --delete-token 'TOKEN'
 ```
@@ -57,14 +57,14 @@ By default, decrypted note text is terminal-safe: terminal and bidirectional con
 
 ## Shared API
 
-Browser and Node consumers can import `nyanbin/shared`, `nyanbin/shared/api`, or `nyanbin/shared/protocol`. The v1 flow is:
+Browser and Node consumers can import `nyanbin/shared`, `nyanbin/shared/api`, or `nyanbin/shared/protocol`. The exported `API` client calls the origin that served the page; anywhere else, including Node, build one with `createAPI({ server: 'https://self-hosted.example' })`. The v1 flow is:
 
 1. `API.reserve({ expiresIn, maxReads? })` returns `{ id, deleteToken, lifecycle }`.
 2. `encryptPayload` authenticates protocol, id, and the exact reserved lifecycle.
 3. Hash the delete token with `hashDeleteToken`, then `API.commit(id, request)`.
 4. `API.info(id)` is passive; `API.reveal(id)` consumes atomically.
 5. `decryptPayload` validates and authenticates the closed v1 envelope.
-6. `API.delete(id, deleteToken)` sends the capability in a JSON body, never a query string.
+6. `API.deleteNote(id, deleteToken)` sends the capability in a JSON body, never a query string.
 
 The encrypted private manifest contains text format, text, filenames, MIME hints, sizes, and attachment bytes. The server receives only the protocol envelope, authenticated lifecycle policy, envelope length, and delete-token verifier.
 

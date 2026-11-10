@@ -27,7 +27,7 @@ The official instance runs at [nyan.ist](https://nyan.ist). Self-hosting is full
 | Clients | Responsive web UI and interoperable `nyanbin` CLI |
 | Sharing | Local copy and QR generation; optional bare 6-digit `/s/` short codes for password-protected notes (no external shortener) |
 | Rendering | Literal plain text, source presentation, sanitized Markdown, safe local previews, and forced downloads |
-| Appearance | Light, dark, and system themes; reduced-motion and keyboard-conscious UI |
+| Appearance | System, light, dark, red, green, and pink themes; reduced-motion and keyboard-conscious UI |
 | Runtime privacy | No analytics, third-party runtime assets, remote Markdown resources, or arbitrary operator HTML |
 
 ## Security model
@@ -180,7 +180,7 @@ Configuration is by environment variable. Durations are seconds; `expiresAt` val
 | `NYANBIN_REDIS_TIMEOUT_MS` | `2000` | Valkey operation timeout |
 | `NYANBIN_RATE_LIMIT_REQUESTS` | `30` | Reserve and commit attempts allowed per client bucket and fixed window |
 | `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` | `600` | Global per-operation ceiling per fixed window across rotating clients |
-| `NYANBIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Write rate-limit window |
+| `NYANBIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Fixed window shared by every per-client and global rate limit |
 | `NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS` | `64` | IPv6 prefix length grouped into one client bucket (`0`–`128`) |
 | `NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS` | `10` | Short-code creation attempts allowed per client bucket and fixed window |
 | `NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS` | `60` | Short-code resolutions allowed per client bucket and fixed window |
@@ -244,8 +244,8 @@ Representative request bodies follow. Reserve uses:
 ```json
 { "expiresIn": 3600, "maxReads": 1 }
 ```
-Omit `maxReads` to use the server default; send `maxReads: 0` to request an expiry-only note with no read cap. A reserved or committed lifecycle never contains zero: uncapped lifecycle responses omit the field.
 
+Omit `maxReads` to use the server default; send `maxReads: 0` to request an expiry-only note with no read cap. A reserved or committed lifecycle never contains zero: uncapped lifecycle responses omit the field.
 
 Commit uses:
 
@@ -369,7 +369,7 @@ Operators can flip behavior at runtime through Valkey-backed switches — no red
 | `short_off` | Short-code creation and resolution return `503 short_disabled` |
 | `resolve_hardened` | Applies a much tighter global ceiling to short-code resolution |
 
-The `nyanbin-admin` CLI ships inside the app container and is invoked with `docker exec`: `revoke <id> --yes` deletes a reported note, `switch <name> on|off` toggles the switches above, `block <bucket>` bans a pseudonymous client bucket, `unblock <bucket>` lifts the ban, `stats` prints the aggregate counters, and `resync` recomputes the storage meter immediately.
+The `nyanbin-admin` CLI ships inside the app container and is invoked with `docker exec`: `revoke <id> --yes` deletes a note without its delete token, `switch <name> on|off` toggles the switches above, `block <bucket>` bans a pseudonymous client bucket, `unblock <bucket>` lifts the ban, `stats` prints the aggregate counters, and `resync` recomputes the storage meter immediately.
 
 ### Trusted proxy configuration
 
@@ -390,7 +390,7 @@ When Valkey is unreachable or a storage operation errors, Nyanbin refuses rather
 
 After deploying or changing the edge, verify — don't assume:
 
-1. **Direct origin access fails.** `curl https://203.0.113.10/api/status --resolve example.com:443:203.0.113.10` (or hitting the origin IP directly) must fail the TLS handshake while Authenticated Origin Pulls is on.
+1. **Direct origin access fails.** `curl https://example.com/api/status --resolve example.com:443:203.0.113.10` (the public hostname pinned to the origin IP, bypassing the edge) must fail the TLS handshake while Authenticated Origin Pulls is on.
 2. **Edge-routed access works.** The same request through the public hostname returns status JSON.
 3. **`Retry-After` is present.** Drive one client bucket over a limit and confirm the `429` carries an integer `Retry-After` header.
 4. **Switches work without redeploy.** Toggle `writes_off` with `nyanbin-admin`, observe `503 writes_disabled` on reserve, toggle back, observe recovery.

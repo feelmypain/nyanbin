@@ -425,19 +425,21 @@ fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[ipnet::IpNet]) -> IpA
     if !trusted.iter().any(|network| network.contains(&peer)) {
         return peer;
     }
-    let Some(forwarded) = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    else {
-        return peer;
-    };
-    let Ok(mut chain): Result<Vec<IpAddr>, _> = forwarded
-        .split(',')
-        .map(|value| value.trim().parse())
-        .collect()
-    else {
-        return peer;
-    };
+    // Repeated header lines are one list, in order. A proxy that adds its own
+    // line instead of appending must not be skipped, or the client-supplied
+    // first line would choose the bucket.
+    let mut chain = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(value) = value.to_str() else {
+            return peer;
+        };
+        for entry in value.split(',') {
+            let Ok(address) = entry.trim().parse::<IpAddr>() else {
+                return peer;
+            };
+            chain.push(address);
+        }
+    }
     chain.push(peer);
     for address in chain.into_iter().rev() {
         if !trusted.iter().any(|network| network.contains(&address)) {
@@ -538,6 +540,19 @@ mod tests {
         let peer: IpAddr = "10.1.2.3".parse().unwrap();
         let trusted = [ipnet::IpNet::from_str("10.0.0.0/8").unwrap()];
         assert_eq!(client_ip(peer, &headers, &trusted), peer);
+    }
+
+    #[test]
+    fn repeated_forwarded_headers_form_one_chain() {
+        let mut headers = HeaderMap::new();
+        // Client-supplied line first, then the line the trusted proxy added.
+        headers.append("x-forwarded-for", "198.51.100.9".parse().unwrap());
+        headers.append("x-forwarded-for", "203.0.113.2".parse().unwrap());
+        let trusted = [ipnet::IpNet::from_str("10.0.0.0/8").unwrap()];
+        assert_eq!(
+            client_ip("10.1.2.3".parse().unwrap(), &headers, &trusted),
+            "203.0.113.2".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]

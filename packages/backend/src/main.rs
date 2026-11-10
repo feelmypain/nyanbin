@@ -115,9 +115,39 @@ async fn run() -> Result<(), String> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await
     .map_err(|error| format!("HTTP server failed: {error}"))
 }
+
+/// Resolves on SIGTERM or SIGINT. The container runs this binary as PID 1,
+/// where a signal without an installed handler is ignored: without this,
+/// `docker stop` waits out its whole grace period and then kills in-flight
+/// requests with SIGKILL.
+async fn shutdown_signal() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
+    }
+}
+
 /// Static frontend resolution: exact file, then the SvelteKit-prerendered
 /// `{path}.html` for extensionless routes, then the SPA shell at 200 so
 /// client-side routes (`/note/{id}`) hydrate instead of surfacing a 404.

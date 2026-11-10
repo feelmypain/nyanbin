@@ -15,4 +15,8 @@ if (!semver.test(VERSION)) {
 // CLI and backend stay on one release version.
 shelljs.sed('-i', /"version": ".*"/, `"version": "${VERSION}"`, './packages/cli/package.json')
 shelljs.sed('-i', /^version = ".*"$/m, `version = "${VERSION}"`, './packages/backend/Cargo.toml')
+// The install snippets pin the release tarball by version.
+for (const readme of ['./README.md', './packages/cli/README.md']) {
+  shelljs.sed('-i', /^NYANBIN_VERSION=.*$/, `NYANBIN_VERSION=${VERSION}`, readme)
+}
 execSync('cargo check -p nyanbin', { cwd: './packages/backend', stdio: 'inherit' })

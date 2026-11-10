@@ -36,7 +36,7 @@ Changes to the envelope or API contract must update shared browser/Node types, d
 
 ## Releases
 
-1. Update versions and `CHANGELOG.md`.
+1. Run `node version.mjs <semver>` (CLI package, backend crate, lockfile, and README install snippets) and update `CHANGELOG.md`.
 2. Commit the generated lockfiles.
 3. Create and push a signed `v<semver>` tag.
 

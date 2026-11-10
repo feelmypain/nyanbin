@@ -3,7 +3,7 @@ use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Request, State},
     http::{
-        HeaderValue, StatusCode, Uri,
+        Extensions, HeaderMap, HeaderValue, StatusCode, Uri, Version,
         header::{CACHE_CONTROL, CONTENT_TYPE},
     },
     middleware::{self, Next},
@@ -11,7 +11,10 @@ use axum::{
     routing::{get, post, put},
 };
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
-use tower_http::{compression::CompressionLayer, services::ServeDir};
+use tower_http::{
+    compression::{CompressionLayer, DefaultPredicate, Predicate},
+    services::ServeDir,
+};
 
 use nyanbin::{
     AppState, config::Config, cors, csp, error::ApiError, health, note, status, store::Store,
@@ -62,10 +65,15 @@ async fn run() -> Result<(), String> {
         )
         .route(
             "/{id}/reveal",
-            post(note::reveal).route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                note::reveal_rate_limit,
-            )),
+            // An envelope is base64 of ciphertext. Compression can only win
+            // back part of the base64 overhead, and it would run over
+            // megabytes on every reveal.
+            post(note::reveal)
+                .route_layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    note::reveal_rate_limit,
+                ))
+                .route_layer(middleware::map_response(uncompressed)),
         )
         .route(
             "/{id}/short",
@@ -98,7 +106,8 @@ async fn run() -> Result<(), String> {
                 .br(true)
                 .deflate(true)
                 .gzip(true)
-                .zstd(true),
+                .zstd(true)
+                .compress_when(DefaultPredicate::new().and(compressible)),
         )
         .layer(middleware::from_fn(normalize_api_errors))
         .layer(middleware::from_fn_with_state(state.clone(), cors::cors))
@@ -121,6 +130,19 @@ async fn run() -> Result<(), String> {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .map_err(|error| format!("HTTP server failed: {error}"))
+}
+
+/// Response marker: the compression layer passes such a response through.
+#[derive(Clone, Copy)]
+struct Uncompressed;
+
+async fn uncompressed(mut response: Response) -> Response {
+    response.extensions_mut().insert(Uncompressed);
+    response
+}
+
+fn compressible(_: StatusCode, _: Version, _: &HeaderMap, extensions: &Extensions) -> bool {
+    extensions.get::<Uncompressed>().is_none()
 }
 
 /// Resolves on SIGTERM or SIGINT. The container runs this binary as PID 1,

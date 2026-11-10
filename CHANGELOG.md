@@ -4,6 +4,29 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- Apply `NYANBIN_REDIS_TIMEOUT_MS` to the Valkey connection itself. The connection manager's built-in 500 ms response timeout previously overrode any larger configured value.
+- Shut the server down on `SIGTERM`/`SIGINT` after finishing in-flight requests. As PID 1 in the container it ignored both, so every stop waited for the grace period and ended in `SIGKILL`.
+- Read every `X-Forwarded-For` header line behind a trusted proxy. A proxy that adds its own line instead of appending could leave a client-supplied line in charge of the rate-limit bucket.
+- Serve the static web client with an explicit cache policy (`immutable` for content-hashed files, `no-cache` for everything else) and answer missing `/_app/` assets with `404` instead of the HTML shell.
+- Reject non-portable attachment names (dotfiles, trailing dots or spaces, colons, Windows device names) in the web client before a reservation is spent, with the specific message instead of a generic failure.
+- Forward the documented `NYANBIN_BRANDING_*` variables in `docker-compose.yaml`.
+- Point the `mise` development environment at the development Valkey port (`6380`).
+- Stop routing `test/assets` through Git LFS; the referenced objects were never uploaded.
+- Correct API reference wording: short codes are six digits, and a lifecycle that disagrees with the reservation is `409 reservation_mismatch`, not `400 invalid_lifecycle`.
+
+### Changed
+
+- The shared base64url codec is table-driven; encoding and decoding a 10 MiB envelope is roughly 25–30× faster, with byte-identical output and errors.
+- Valkey scripts are prepared once per process, and a revealed envelope is no longer copied before it is serialized.
+- CI end-to-end and release jobs build only the CLI bundle on the runner.
+- `version.mjs` also updates the pinned version in both README install snippets.
+
+### Removed
+
+- Unused scripts, an unused parser alias, five unused locale keys, an unused component prop, and stale ignore rules.
+
 ## [1.5.5] - 2026-09-01
 
 ### Removed

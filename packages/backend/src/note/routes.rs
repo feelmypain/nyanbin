@@ -6,7 +6,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ring::rand::SystemRandom;
-use sha2::{Digest, Sha256};
 use std::{
     net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -465,14 +464,9 @@ fn normalize_client_ip(ip: IpAddr, ipv6_prefix_bits: u8) -> IpAddr {
 }
 
 fn pseudonymous_bucket(ip: IpAddr) -> String {
-    let digest = Sha256::digest(ip.to_string().as_bytes());
-    let mut output = String::with_capacity(32);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in &digest[..16] {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 15) as usize] as char);
-    }
-    output
+    let mut bucket = sha256_hex(ip.to_string().as_bytes());
+    bucket.truncate(32);
+    bucket
 }
 
 #[cfg(test)]

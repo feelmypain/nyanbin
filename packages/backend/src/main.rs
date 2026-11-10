@@ -2,12 +2,15 @@ use axum::{
     Router,
     body::Body,
     extract::{DefaultBodyLimit, Request, State},
-    http::{StatusCode, Uri, header::CONTENT_TYPE},
+    http::{
+        HeaderValue, StatusCode, Uri,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tower_http::{compression::CompressionLayer, services::ServeDir};
 
 use nyanbin::{
@@ -148,15 +151,38 @@ async fn shutdown_signal() {
     }
 }
 
+/// Serves the static frontend. Content-hashed build output is cacheable
+/// forever; everything else must revalidate, so a deploy can never pair a
+/// heuristically cached shell with chunks that no longer exist.
+async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
+    let immutable = request.uri().path().starts_with("/_app/immutable/");
+    let mut response = resolve_frontend(&state.config.frontend_path, request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        let policy = if immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static(policy));
+    }
+    response
+}
+
 /// Static frontend resolution: exact file, then the SvelteKit-prerendered
 /// `{path}.html` for extensionless routes, then the SPA shell at 200 so
 /// client-side routes (`/note/{id}`) hydrate instead of surfacing a 404.
-async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
-    let root = state.config.frontend_path.clone();
+async fn resolve_frontend(root: &Path, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().trim_end_matches('/').to_owned();
-    if let Some(exact) = try_static(&root, request).await {
+    if let Some(exact) = try_static(root, request).await {
         return exact;
+    }
+    // A missing build asset is a real 404: the shell would hand HTML to a
+    // script, style, or font request.
+    if path.starts_with("/_app/") {
+        return StatusCode::NOT_FOUND.into_response();
     }
     let last_segment = path.rsplit('/').next().unwrap_or("");
     if !path.is_empty() && !last_segment.is_empty() && !last_segment.contains('.') {
@@ -167,7 +193,7 @@ async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Bod
                 .uri(uri)
                 .body(Body::empty())
                 .expect("static request rebuild cannot fail");
-            if let Some(page) = try_static(&root, rewritten).await {
+            if let Some(page) = try_static(root, rewritten).await {
                 return page;
             }
         }
@@ -177,7 +203,7 @@ async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Bod
         .uri("/index.html")
         .body(Body::empty())
         .expect("static request rebuild cannot fail");
-    try_static(&root, shell)
+    try_static(root, shell)
         .await
         .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
@@ -185,7 +211,7 @@ async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Bod
 /// Runs one request through `ServeDir`, returning `None` on 404 so callers
 /// can chain fallbacks. Filesystem failures surface as 500 rather than
 /// falling through to a misleading page.
-async fn try_static(root: &std::path::Path, request: Request<Body>) -> Option<Response> {
+async fn try_static(root: &Path, request: Request<Body>) -> Option<Response> {
     let response = match ServeDir::new(root).try_call(request).await {
         Ok(response) => response.map(Body::new),
         Err(_) => return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response()),

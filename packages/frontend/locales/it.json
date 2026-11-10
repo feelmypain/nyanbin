@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 ora",
-		"21600": "6 ore",
-		"86400": "1 giorno",
-		"604800": "7 giorni",
 		"minutes": "{count, plural, =1 {1 minuto} other {# minuti}}",
 		"hours": "{count, plural, =1 {1 ora} other {# ore}}",
 		"days": "{count, plural, =1 {1 giorno} other {# giorni}}"
@@ -186,7 +182,6 @@
 			"consumed": "La nota non è più disponibile. Potrebbe essere scaduta, revocata o aver raggiunto il limite di visualizzazioni.",
 			"network": "Si è verificato un errore di rete durante la visualizzazione. Il server potrebbe avere già consumato una visualizzazione; prima di riprovare con una nota monouso, chiedi al mittente.",
 			"reveal_consumed": "La visualizzazione non è riuscita e potrebbe essere stata consumata. Verifica la disponibilità prima di riprovare intenzionalmente.",
-			"reveal": "Il server non è riuscito a mostrare questa nota.",
 			"password_required": "Inserisci la password per decifrare questa nota."
 		}
 	},

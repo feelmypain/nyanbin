@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 hodina",
-		"21600": "6 hodin",
-		"86400": "1 den",
-		"604800": "7 dní",
 		"minutes": "{count, plural, =1 {1 minuta} few {# minuty} other {# minut}}",
 		"hours": "{count, plural, =1 {1 hodina} few {# hodiny} other {# hodin}}",
 		"days": "{count, plural, =1 {1 den} few {# dny} other {# dní}}"
@@ -186,7 +182,6 @@
 			"consumed": "Zpráva už není dostupná. Mohla vypršet, být zneplatněna nebo dosáhnout limitu zobrazení.",
 			"network": "Při zobrazování došlo k chybě sítě. Server už mohl zobrazení spotřebovat; před dalším pokusem o jednorázovou zprávu se poraďte s odesílatelem.",
 			"reveal_consumed": "Zobrazení selhalo poté, co už mohlo být spotřebováno. Před vědomým dalším pokusem ověřte dostupnost.",
-			"reveal": "Server tuto zprávu nemohl zobrazit.",
 			"password_required": "Zadejte heslo pro dešifrování této poznámky."
 		}
 	},

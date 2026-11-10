@@ -34,7 +34,6 @@
     "DEPENDENCY_LICENSES.csv"
   ],
   "scripts": {
-    "bin": "run-s build package",
     "build": "tsc && node build.js",
     "dev": "node build.js --watch",
     "test": "pnpm build && node --test test/*.test.mjs",

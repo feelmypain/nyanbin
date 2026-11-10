@@ -36,5 +36,3 @@ export function parseFormat(value: string): 'plain' | 'source' | 'markdown' {
   if (value === 'plain' || value === 'source' || value === 'markdown') return value
   throw new InvalidOptionArgumentError('must be plain, source, or markdown')
 }
-
-export const parseNumber = parsePositiveInteger

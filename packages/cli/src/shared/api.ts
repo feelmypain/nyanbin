@@ -120,7 +120,7 @@ function objectAtBoundary(value: unknown, label: string): Record<string, unknown
   return value as Record<string, unknown>
 }
 
-function exactKeys(value: Record<string, unknown>, required: readonly string[], _optional: readonly string[] = []): void {
+function requireKeys(value: Record<string, unknown>, required: readonly string[]): void {
   // The v1 HTTP contract is additive-only: require every known mandatory
   // field, but ignore new response fields from a newer compatible server.
   if (!required.every((key) => Object.hasOwn(value, key))) {
@@ -187,8 +187,8 @@ async function call(client: Readonly<ClientOptions>, options: CallOptions): Prom
         code = error.code
         message = error.message
       }
-    } catch (cause) {
-      if (cause instanceof NyanbinError && cause.code !== 'INVALID_RESPONSE') throw cause
+    } catch {
+      // Not a JSON error body: keep the generic HTTP error.
     }
     throw new NyanbinError(code, message, { status: response.status })
   }
@@ -208,7 +208,7 @@ async function reserve(client: Readonly<ClientOptions>, request: ReserveRequest)
     throw new NyanbinError('INVALID_LIFECYCLE', 'reserve request contains unknown fields')
   }
   const data = objectAtBoundary(await call(client, { path: '/notes/reserve', method: 'POST', body: request }), 'reserve response')
-  exactKeys(data, ['id', 'deleteToken', 'lifecycle'])
+  requireKeys(data, ['id', 'deleteToken', 'lifecycle'])
   validateId(data.id)
   if (typeof data.deleteToken !== 'string') throw new NyanbinError('INVALID_RESPONSE', 'deleteToken must be a string')
   decodeBase64Url(data.deleteToken, { length: DELETE_TOKEN_BYTES, label: 'delete token' })
@@ -234,7 +234,7 @@ async function commit(client: Readonly<ClientOptions>, id: string, request: Crea
     header.lifecycle.maxReads !== request.lifecycle.maxReads
   ) throw new NyanbinError('INVALID_ENVELOPE', 'envelope header does not match the reserved note lifecycle')
   const data = objectAtBoundary(await call(client, { path: `/notes/${id}`, method: 'PUT', body: request }), 'create response')
-  exactKeys(data, ['id'])
+  requireKeys(data, ['id'])
   validateId(data.id)
   if (data.id !== id) throw new NyanbinError('INVALID_RESPONSE', 'created note id does not match reservation')
   return { id: data.id }
@@ -243,10 +243,10 @@ async function commit(client: Readonly<ClientOptions>, id: string, request: Crea
 async function info(client: Readonly<ClientOptions>, id: string): Promise<NoteInfo> {
   validateId(id)
   const data = objectAtBoundary(await call(client, { path: `/notes/${id}`, method: 'GET' }), 'note info')
-  exactKeys(data, ['protocol', 'lifecycle', 'passwordProtected'])
+  requireKeys(data, ['protocol', 'lifecycle', 'passwordProtected'])
   validateProtocol(data.protocol)
   const lifecycle = objectAtBoundary(data.lifecycle, 'note lifecycle')
-  exactKeys(lifecycle, ['expiresAt'], ['maxReads', 'remainingReads'])
+  requireKeys(lifecycle, ['expiresAt'])
   validatePositiveInteger(lifecycle.expiresAt, 'expiresAt')
   if (lifecycle.maxReads !== undefined) validatePositiveInteger(lifecycle.maxReads, 'maxReads')
   if (lifecycle.remainingReads !== undefined) validatePositiveInteger(lifecycle.remainingReads, 'remainingReads', true)
@@ -267,7 +267,7 @@ async function info(client: Readonly<ClientOptions>, id: string): Promise<NoteIn
 async function reveal(client: Readonly<ClientOptions>, id: string): Promise<RevealResponse> {
   validateId(id)
   const data = objectAtBoundary(await call(client, { path: `/notes/${id}/reveal`, method: 'POST' }), 'reveal response')
-  exactKeys(data, ['protocol', 'envelope'])
+  requireKeys(data, ['protocol', 'envelope'])
   validateProtocol(data.protocol)
   validateString(data.envelope, 'envelope')
   const header = parseEnvelope(data.envelope)
@@ -289,7 +289,7 @@ async function createShort(client: Readonly<ClientOptions>, id: string, deleteTo
     await call(client, { path: `/notes/${id}/short`, method: 'POST', body: { deleteToken } }),
     'short link response',
   )
-  exactKeys(data, ['code'])
+  requireKeys(data, ['code'])
   validateShortCode(data.code)
   return { code: data.code }
 }
@@ -297,27 +297,27 @@ async function createShort(client: Readonly<ClientOptions>, id: string, deleteTo
 async function resolveShort(client: Readonly<ClientOptions>, code: string): Promise<ShortResolveResponse> {
   validateShortCode(code)
   const data = objectAtBoundary(await call(client, { path: `/short/${code}`, method: 'GET' }), 'short resolve response')
-  exactKeys(data, ['id'])
+  requireKeys(data, ['id'])
   validateId(data.id)
   return { id: data.id }
 }
 
 async function status(client: Readonly<ClientOptions>): Promise<Status> {
   const data = objectAtBoundary(await call(client, { path: '/status', method: 'GET' }), 'status response')
-  exactKeys(data, ['protocol', 'version', 'limits', 'defaults', 'capabilities', 'branding'])
+  requireKeys(data, ['protocol', 'version', 'limits', 'defaults', 'capabilities', 'branding'])
   validateProtocol(data.protocol)
   validateString(data.version, 'instance version')
   const limits = objectAtBoundary(data.limits, 'status limits')
-  exactKeys(limits, ['maxEnvelopeBytes', 'maxExpiresIn', 'maxReads'])
+  requireKeys(limits, ['maxEnvelopeBytes', 'maxExpiresIn', 'maxReads'])
   validatePositiveInteger(limits.maxEnvelopeBytes, 'maxEnvelopeBytes')
   validatePositiveInteger(limits.maxExpiresIn, 'maxExpiresIn')
   validatePositiveInteger(limits.maxReads, 'maxReads')
   const defaults = objectAtBoundary(data.defaults, 'status defaults')
-  exactKeys(defaults, ['expiresIn'], ['maxReads'])
+  requireKeys(defaults, ['expiresIn'])
   validatePositiveInteger(defaults.expiresIn, 'default expiresIn')
   if (defaults.maxReads !== undefined) validatePositiveInteger(defaults.maxReads, 'default maxReads')
   const capabilities = objectAtBoundary(data.capabilities, 'status capabilities')
-  exactKeys(capabilities, ['files', 'passwords', 'formats'])
+  requireKeys(capabilities, ['files', 'passwords', 'formats'])
   if (typeof capabilities.files !== 'boolean' || typeof capabilities.passwords !== 'boolean') {
     throw new NyanbinError('INVALID_RESPONSE', 'status capabilities must be boolean')
   }
@@ -326,7 +326,7 @@ async function status(client: Readonly<ClientOptions>): Promise<Status> {
     capabilities.formats.some((format) => format !== 'plain' && format !== 'source' && format !== 'markdown')
   ) throw new NyanbinError('INVALID_RESPONSE', 'status formats are invalid')
   const branding = objectAtBoundary(data.branding, 'status branding')
-  exactKeys(branding, ['name', 'description', 'logoUrl', 'imprintUrl', 'abuseContact'])
+  requireKeys(branding, ['name', 'description', 'logoUrl', 'imprintUrl', 'abuseContact'])
   validateString(branding.name, 'branding name')
   validateString(branding.description, 'branding description')
   validateString(branding.logoUrl, 'branding logoUrl')

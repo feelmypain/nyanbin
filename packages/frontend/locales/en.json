@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 hour",
-		"21600": "6 hours",
-		"86400": "1 day",
-		"604800": "7 days",
 		"minutes": "{count, plural, =1 {1 minute} other {# minutes}}",
 		"hours": "{count, plural, =1 {1 hour} other {# hours}}",
 		"days": "{count, plural, =1 {1 day} other {# days}}"
@@ -186,7 +182,6 @@
 			"consumed": "The note is no longer available. It may have expired, been revoked, or reached its reveal limit.",
 			"network": "The network failed while revealing. The server may already have consumed a read; ask the sender before retrying a one-read note.",
 			"reveal_consumed": "The reveal failed after it may have been consumed. Check availability before deliberately trying again.",
-			"reveal": "The server could not reveal this note.",
 			"password_required": "Enter the password to decrypt this note."
 		}
 	},

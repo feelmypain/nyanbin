@@ -12,10 +12,8 @@
 **/target
 **/node_modules
 **/dist
-packages/cli/bin
 **/*.tsbuildinfo
 **/build
-**/.svelte
 **/.svelte-kit
 **/.env*
 **/*.log

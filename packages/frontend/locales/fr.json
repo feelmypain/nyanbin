@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 heure",
-		"21600": "6 heures",
-		"86400": "1 jour",
-		"604800": "7 jours",
 		"minutes": "{count, plural, =1 {1 minute} other {# minutes}}",
 		"hours": "{count, plural, =1 {1 heure} other {# heures}}",
 		"days": "{count, plural, =1 {1 jour} other {# jours}}"
@@ -186,7 +182,6 @@
 			"consumed": "La note n’est plus disponible. Elle a peut-être expiré, été révoquée ou atteint sa limite d’ouvertures.",
 			"network": "Une erreur réseau s’est produite pendant l’ouverture. Le serveur a peut-être déjà décompté une ouverture ; consultez l’expéditeur avant de réessayer pour une note à lecture unique.",
 			"reveal_consumed": "L’ouverture a échoué alors qu’elle a peut-être été décomptée. Vérifiez la disponibilité avant de réessayer délibérément.",
-			"reveal": "Le serveur n’a pas pu ouvrir cette note.",
 			"password_required": "Saisissez le mot de passe pour déchiffrer cette note."
 		}
 	},

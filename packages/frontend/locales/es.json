@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 hora",
-		"21600": "6 horas",
-		"86400": "1 día",
-		"604800": "7 días",
 		"minutes": "{count, plural, =1 {1 minuto} other {# minutos}}",
 		"hours": "{count, plural, =1 {1 hora} other {# horas}}",
 		"days": "{count, plural, =1 {1 día} other {# días}}"
@@ -186,7 +182,6 @@
 			"consumed": "La nota ya no está disponible. Puede haber caducado, haber sido revocada o haber alcanzado su límite de accesos.",
 			"network": "Se produjo un error de red al abrir la nota. Es posible que el servidor ya haya consumido un acceso; consulta con quien la envió antes de reintentar abrir una nota de un solo acceso.",
 			"reveal_consumed": "La apertura falló después de que el acceso pudiera haberse consumido. Comprueba la disponibilidad antes de volver a intentarlo deliberadamente.",
-			"reveal": "El servidor no pudo abrir esta nota.",
 			"password_required": "Introduce la contraseña para descifrar esta nota."
 		}
 	},

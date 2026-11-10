@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 Stunde",
-		"21600": "6 Stunden",
-		"86400": "1 Tag",
-		"604800": "7 Tage",
 		"minutes": "{count, plural, =1 {1 Minute} other {# Minuten}}",
 		"hours": "{count, plural, =1 {1 Stunde} other {# Stunden}}",
 		"days": "{count, plural, =1 {1 Tag} other {# Tage}}"
@@ -186,7 +182,6 @@
 			"consumed": "Die Notiz ist nicht mehr verfügbar. Möglicherweise ist sie abgelaufen, wurde zurückgezogen oder hat ihr Abruflimit erreicht.",
 			"network": "Beim Abrufen ist ein Netzwerkfehler aufgetreten. Der Server hat möglicherweise bereits einen Abruf verbraucht; frage vor einem erneuten Versuch bei einer Einmal-Notiz den Absender.",
 			"reveal_consumed": "Der Abruf ist fehlgeschlagen, nachdem er möglicherweise bereits verbraucht wurde. Prüfe die Verfügbarkeit, bevor du es bewusst erneut versuchst.",
-			"reveal": "Der Server konnte diese Notiz nicht bereitstellen.",
 			"password_required": "Geben Sie das Passwort ein, um diese Notiz zu entschlüsseln."
 		}
 	},

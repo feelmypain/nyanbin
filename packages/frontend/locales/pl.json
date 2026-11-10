@@ -45,10 +45,6 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"3600": "1 godzina",
-		"21600": "6 godzin",
-		"86400": "1 dzień",
-		"604800": "7 dni",
 		"minutes": "{count, plural, =1 {1 min} other {# min}}",
 		"hours": "{count, plural, =1 {1 godz.} other {# godz.}}",
 		"days": "{count, plural, =1 {1 dzień} other {# dni}}"
@@ -186,7 +182,6 @@
 			"consumed": "Notatka nie jest już dostępna. Mogła wygasnąć, zostać unieważniona lub osiągnąć limit odczytów.",
 			"network": "Podczas odczytu wystąpił błąd sieci. Serwer mógł już zużyć odczyt; przed ponowną próbą otwarcia jednorazowej notatki skontaktuj się z nadawcą.",
 			"reveal_consumed": "Odczyt nie powiódł się i mógł zostać zużyty. Przed świadomą ponowną próbą sprawdź dostępność notatki.",
-			"reveal": "Serwer nie mógł udostępnić tej notatki.",
 			"password_required": "Wpisz hasło, aby odszyfrować tę notatkę."
 		}
 	},

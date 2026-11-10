@@ -2,6 +2,7 @@
 	import { API, NyanbinError, SECRET_BYTES, decodeBase64Url, decryptPayload, type NoteInfo, type PrivatePayload } from 'nyanbin/shared'
 	import { onMount } from 'svelte'
 	import { locale, t } from 'svelte-intl-precompile'
+	import { brandName } from '$lib/stores/status'
 	import Button from '$lib/ui/Button.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
 	import ShowNote from '$lib/ui/ShowNote.svelte'
@@ -82,7 +83,7 @@
 		}
 	}
 </script>
-<svelte:head><title>{$t('show.page_title')} — Nyanbin</title></svelte:head>
+<svelte:head><title>{$t('show.page_title')} — {$brandName}</title></svelte:head>
 {#if revealPhase === 'loading'}<div class="center" role="status" aria-live="polite"><Loader/> {$t('common.loading')}</div>
 {:else if revealPhase === 'missing'}<section class="empty panel"><span class="sleeping" aria-hidden="true">ᓚᘏᗢ ᶻ 𝗓 𐰁</span><h1>{$t('show.missing_title')}</h1><p>{$t('show.missing_body')}</p><a href="/">{$t('show.create_new')}</a></section>
 {:else if revealPhase === 'invalid'}<section class="empty panel"><h1>{$t('show.invalid_title')}</h1><p>{$t('show.invalid_body')}</p><a href="/">{$t('show.create_new')}</a></section>

@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { apiInfo, errorCodes, operations, type SchemaDoc } from '$lib/api-docs'
+	import { brandName } from '$lib/stores/status'
 </script>
 
-<svelte:head><title>API reference — Nyanbin</title><meta name="description" content="Human-readable reference for the Nyanbin zero-knowledge note API." /></svelte:head>
+<svelte:head><title>API reference — {$brandName}</title><meta name="description" content="Human-readable reference for the Nyanbin zero-knowledge note API." /></svelte:head>
 
 {#snippet inlineCode(text: string)}
 	{#each text.split('`') as part, index}{#if index % 2 === 1}<code>{part}</code>{:else}{part}{/if}{/each}

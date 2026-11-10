@@ -3,6 +3,7 @@
 	import { onMount } from 'svelte'
 	import { goto } from '$app/navigation'
 	import { t } from 'svelte-intl-precompile'
+	import { brandName } from '$lib/stores/status'
 	import Button from '$lib/ui/Button.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
 	import type { PageData } from './$types'
@@ -30,7 +31,7 @@
 
 	onMount(resolve)
 </script>
-<svelte:head><title>{$t('short.page_title')} — Nyanbin</title></svelte:head>
+<svelte:head><title>{$t('short.page_title')} — {$brandName}</title></svelte:head>
 {#if phase === 'resolving'}<div class="center" role="status" aria-live="polite"><Loader/> {$t('short.resolving')}</div>
 {:else if phase === 'missing'}<section class="empty panel"><span class="sleeping" aria-hidden="true">ᓚᘏᗢ ᶻ 𝗓 𐰁</span><h1>{$t('short.missing_title')}</h1><p>{$t('short.missing_body')}</p><a href="/">{$t('show.create_new')}</a></section>
 {:else if phase === 'invalid'}<section class="empty panel"><h1>{$t('short.invalid_title')}</h1><p>{$t('short.invalid_body')}</p><a href="/">{$t('show.create_new')}</a></section>

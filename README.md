@@ -189,9 +189,9 @@ Configuration is by environment variable. Durations are seconds; `expiresAt` val
 | `NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS` | `10` | Short-code creation attempts allowed per client bucket and fixed window |
 | `NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS` | `60` | Short-code resolutions allowed per client bucket and fixed window |
 | `NYANBIN_TRUSTED_PROXY_CIDRS` | empty | Comma-separated proxy CIDRs allowed to supply forwarded client addresses |
-| `NYANBIN_BRANDING_NAME` | `Nyanbin` | Safe text instance name |
+| `NYANBIN_BRANDING_NAME` | `Nyanbin` | Safe text instance name, shown in the web client's header and page titles |
 | `NYANBIN_BRANDING_DESCRIPTION` | empty | Safe text instance description; when empty the web client shows a localized default |
-| `NYANBIN_BRANDING_LOGO_URL` | empty | Optional branding URL |
+| `NYANBIN_BRANDING_LOGO_URL` | empty | Optional header logo. The page's content security policy only loads images from the instance's own origin, so serve the file there; when the image cannot be loaded the built-in logo is shown |
 | `NYANBIN_BRANDING_IMPRINT_URL` | empty | Optional imprint URL |
 
 Both reserve and commit are metered before JSON body decoding with per-client and global Valkey-backed ceilings. IPv6 clients are grouped by the configured prefix so rotating interface identifiers does not mint new buckets. This remains an abuse-control layer, not comprehensive denial-of-service protection. Forwarded client addresses are ignored unless their immediate proxy matches `NYANBIN_TRUSTED_PROXY_CIDRS`; malformed chains fall back to the peer address. List only proxies you operate. Branding values are exposed by `/api/status` and must never contain secrets. Nyanbin does not accept arbitrary operator HTML.

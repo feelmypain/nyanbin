@@ -3,7 +3,15 @@
 	import { availableLocales } from '$locales'
 	import { locale, t } from 'svelte-intl-precompile'
 	import { leaveGuard } from '$lib/stores/leave-guard'
+	import { brandName, status } from '$lib/stores/status'
 	let dialog = $state<HTMLDialogElement | null>(null)
+	// The page CSP only loads images from this origin. A logo that fails to
+	// load, for that or any other reason, gives way to the built-in one.
+	let logoFailed = $state(false)
+	let logoUrl = $derived.by(() => {
+		if ($status.state !== 'ready' || !$status.value.branding.logoUrl || logoFailed) return ''
+		try { const parsed = new URL($status.value.branding.logoUrl); return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '' } catch { return '' }
+	})
 	function brandClick(event: MouseEvent) {
 		if (!$leaveGuard) return
 		event.preventDefault()
@@ -30,8 +38,8 @@
 </script>
 <header>
 	<a class="brand" href="/" aria-label={$t('nav.home')} onclick={brandClick}>
-		<svg viewBox="0 0 64 56" aria-hidden="true"><path class="head" d="M10 24 15 5l15 12h4L49 5l5 19v19c0 7-7 11-22 11S10 50 10 43Z"/><path class="face" d="M22 34h1m18 0h1M25 43c4 3 10 3 14 0M14 38 3 35m11 8L2 45m48-7 11-3m-11 8 12 2"/></svg>
-		<span>Nyanbin</span>
+		{#if logoUrl}<img src={logoUrl} alt="" onerror={() => { logoFailed = true }} />{:else}<svg viewBox="0 0 64 56" aria-hidden="true"><path class="head" d="M10 24 15 5l15 12h4L49 5l5 19v19c0 7-7 11-22 11S10 50 10 43Z"/><path class="face" d="M22 34h1m18 0h1M25 43c4 3 10 3 14 0M14 38 3 35m11 8L2 45m48-7 11-3m-11 8 12 2"/></svg>{/if}
+		<span>{$brandName}</span>
 	</a>
 	<nav aria-label={$t('nav.label')}><a href="/about">{$t('nav.about')}</a><label><span class="sr-only">{$t('locale.label')}</span><select value={$locale} onchange={changeLocale} aria-label={$t('locale.label')}>{#each availableLocales as option}<option value={option}>{nativeName(option)}</option>{/each}</select></label></nav>
 </header>
@@ -47,8 +55,10 @@
 <style>
 	header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding-block: var(--space-5); }
 	.brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--ink); text-decoration: none; font: 700 var(--text-xl)/1 var(--font-display); }
-	.brand:hover svg { transform: rotate(-4deg) translateY(-.1rem); }
-	svg { width: 3.25rem; height: 2.9rem; overflow: visible; transition: transform var(--duration-ui) var(--ease-out); }
+	.brand:hover :is(svg, img) { transform: rotate(-4deg) translateY(-.1rem); }
+	svg, img { width: 3.25rem; height: 2.9rem; transition: transform var(--duration-ui) var(--ease-out); }
+	svg { overflow: visible; }
+	img { object-fit: contain; }
 	.head { fill: var(--surface-strong); stroke: var(--accent-700); stroke-width: 3; stroke-linejoin: round; }
 	.face { fill: none; stroke: var(--accent-700); stroke-width: 3; stroke-linecap: round; }
 	nav { display: flex; align-items: center; gap: var(--space-4); }

@@ -245,7 +245,7 @@
             }
           },
           "400": {
-            "description": "Malformed request (`invalid_request`, `invalid_json`), malformed ID (`invalid_id`), lifecycle mismatch or out of range (`invalid_lifecycle`), or non-canonical envelope (`invalid_envelope`).\n",
+            "description": "Malformed request (`invalid_request`, `invalid_json`), malformed ID (`invalid_id`), lifecycle outside the instance limits (`invalid_lifecycle`), or non-canonical envelope (`invalid_envelope`).\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -265,7 +265,7 @@
             }
           },
           "409": {
-            "description": "Commit does not match the reservation, or an envelope was already committed for this ID (`reservation_mismatch`).\n",
+            "description": "Commit does not match the reservation (including an envelope header that disagrees with the lifecycle), or an envelope was already committed for this ID (`reservation_mismatch`).\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -511,7 +511,7 @@
           "short"
         ],
         "summary": "Create or fetch a short code for a note",
-        "description": "Issues a 6-character short code for a **password-protected** note.\nRequires the note's delete token as proof of ownership. Returns 201\nwith a fresh code, or 200 with the existing code if one was already\nissued. Notes without password protection are refused with\n`409 short_link_requires_password`, because a short code is guessable\nand the password must remain as the protecting secret.\n",
+        "description": "Issues a 6-digit short code for a **password-protected** note.\nRequires the note's delete token as proof of ownership. Returns 201\nwith a fresh code, or 200 with the existing code if one was already\nissued. Notes without password protection are refused with\n`409 short_link_requires_password`, because a short code is guessable\nand the password must remain as the protecting secret.\n",
         "requestBody": {
           "required": true,
           "content": {

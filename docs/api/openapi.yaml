@@ -282,7 +282,7 @@ paths:
         '400':
           description: >
             Malformed request (`invalid_request`, `invalid_json`), malformed
-            ID (`invalid_id`), lifecycle mismatch or out of range
+            ID (`invalid_id`), lifecycle outside the instance limits
             (`invalid_lifecycle`), or non-canonical envelope
             (`invalid_envelope`).
           content:
@@ -297,8 +297,9 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: >
-            Commit does not match the reservation, or an envelope was already
-            committed for this ID (`reservation_mismatch`).
+            Commit does not match the reservation (including an envelope
+            header that disagrees with the lifecycle), or an envelope was
+            already committed for this ID (`reservation_mismatch`).
           content:
             application/json:
               schema:
@@ -463,7 +464,7 @@ paths:
       tags: [short]
       summary: Create or fetch a short code for a note
       description: |
-        Issues a 6-character short code for a **password-protected** note.
+        Issues a 6-digit short code for a **password-protected** note.
         Requires the note's delete token as proof of ownership. Returns 201
         with a fresh code, or 200 with the existing code if one was already
         issued. Notes without password protection are refused with

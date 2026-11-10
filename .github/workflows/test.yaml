@@ -60,7 +60,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+      # Only the CLI bundle is used on the host; the app under test is built inside Docker.
+      - run: pnpm --filter nyanbin build
       - name: Shared protocol and API unit contracts
         run: pnpm --filter nyanbin test
       - run: pnpm exec playwright install --with-deps

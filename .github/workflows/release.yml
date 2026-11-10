@@ -24,7 +24,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+      # Only the CLI bundle is packed here; the image build compiles the app itself.
+      - run: pnpm --filter nyanbin build
       - name: Pack CLI
         run: mkdir -p "$RUNNER_TEMP/release" && pnpm --filter nyanbin pack --pack-destination "$RUNNER_TEMP/release"
       - name: Upload CLI artifact

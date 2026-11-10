@@ -4,6 +4,26 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-11-10
+
+### Added
+
+- The API client used by the CLI and the web client puts `retryAfter`, in seconds, on the `NyanbinError` it throws for a `429`, read from the `Retry-After` header.
+- `createAPI` accepts `timeoutMs`, the limit for one whole request (default 120 seconds).
+
+### Fixed
+
+- Remove a note's short code when the note is deleted or read for the last time. Only operator revocation did so before; the code otherwise stayed taken until the note's original expiry.
+- Enforce a kill switch only when its key holds `1`, which is what `nyanbin-admin stats` reports. A key set by hand to another value was enforced while showing as off.
+- API requests from the CLI and the web client no longer wait indefinitely for a server that does not answer; after the timeout they fail as a network error.
+- The "malformed short code" hint in the web client no longer names `nyan.ist`. It shows the host-neutral `/s/123456` in every language.
+- `examples/nginx/docker-compose.yaml` requires `NYANBIN_TRUSTED_PROXY_CIDRS`. Without it the app ignored the proxy's forwarded address, so every visitor shared one rate-limit bucket.
+
+### Changed
+
+- `docs/deployment/edge-hardening.md`: the reference nginx answers its own throttles with a JSON error and `Retry-After`, as the API contract promises for every `429`, instead of nginx's HTML page.
+- README mentions the published image `ghcr.io/feelmypain/nyanbin`.
+
 ## [1.6.0] - 2026-11-10
 
 ### Upgrade note

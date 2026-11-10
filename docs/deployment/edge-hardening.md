@@ -52,6 +52,24 @@ server {
     # 2m leaves comfortable slack. Scale this with your envelope limit.
     client_max_body_size 2m;
 
+    # --- Throttle answers in the API's own shape ---
+    # The API promises a JSON error and a Retry-After header on every 429.
+    # Left alone, nginx answers its own limit_req rejections with an HTML
+    # page and no Retry-After. The app's own 429s are not touched: they pass
+    # through as long as proxy_intercept_errors stays off, which is the default.
+    limit_req_status 429;
+    error_page 429 = @rate_limited;
+
+    location @rate_limited {
+        default_type application/json;
+        # Both zones above admit requests again within a second. Raise this
+        # if you lower a zone below 1r/s.
+        add_header Retry-After 1 always;
+        add_header Cache-Control no-store always;
+        add_header X-Content-Type-Options nosniff always;
+        return 429 '{"code":"rate_limited","message":"Too many requests; try again later"}';
+    }
+
     # --- Unthrottled health and metadata ---
     # Exact matching keeps every note and short-link operation under the
     # abuse-sensitive locations below.
@@ -66,7 +84,6 @@ server {
     # --- Stricter zone for short-code resolution ---
     location /api/short/ {
         limit_req zone=nyanbin_short burst=10 nodelay;
-        limit_req_status 429;
 
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
@@ -78,7 +95,6 @@ server {
     # --- General note API and unknown API routes ---
     location /api/ {
         limit_req zone=nyanbin_api burst=60 nodelay;
-        limit_req_status 429;
 
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
@@ -101,6 +117,7 @@ server {
 Notes:
 
 - `$remote_addr` is already the restored client address thanks to `real_ip_header CF-Connecting-IP`, so forwarding it as `X-Real-IP`/`X-Forwarded-For` gives the app the true client. Set `NYANBIN_TRUSTED_PROXY_CIDRS` to **only** this nginx (its loopback or container-network address) so the app accepts those headers from nowhere else.
+- A request that nginx throttles gets `429` with `Content-Type: application/json`, `Retry-After: 1`, and the body `{"code":"rate_limited","message":"…"}`, the same shape as the app's own rate-limit answer. If the instance allows cross-origin browsers (`NYANBIN_CORS_ORIGINS`), add the matching `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: Retry-After` to `@rate_limited` as well; without them those browsers see a network error instead of the 429.
 - Do not add response caching, request coalescing, or retry-on-error for `/api/` — reveal consumes a read and must reach the app exactly as sent.
 - Truncate note paths in access logs so a log leak cannot enumerate note IDs, e.g. with a mapped log variable that cuts `/api/notes/<id>…` down to `/api/notes/…`.
 

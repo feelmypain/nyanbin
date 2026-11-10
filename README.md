@@ -354,13 +354,15 @@ Because Valkey runs with `noeviction`, the app brownouts writes before memory pr
 | ≥ 90% | Commits with a decoded envelope over 65,536 bytes are refused with `507 storage_pressure`; small notes still work |
 | ≥ 98% | All commits are refused with `507 storage_pressure` |
 
+Occupancy is the sum of the envelope bytes of the notes that are still stored. A note stops counting when it is deleted, revoked, read for the last time, or expires: every commit first releases the notes whose expiry has passed, so a full instance accepts writes again as soon as enough of them have expired.
+
 Independently, each client bucket may store at most `NYANBIN_BUCKET_BYTES_PER_HOUR` envelope bytes per hour; overflow returns `429 rate_limited` with `Retry-After` pointing at the hour boundary.
 
 | Variable | Default | Purpose |
 | --- | ---: | --- |
 | `NYANBIN_STORAGE_BUDGET_BYTES` | `134217728` | Storage budget the occupancy guard measures against; `0` disables the guard |
 | `NYANBIN_BUCKET_BYTES_PER_HOUR` | `67108864` | Hourly per-client stored-byte quota; `0` disables |
-| `NYANBIN_STORAGE_METER_RESYNC_SECONDS` | `3600` | How often the occupancy meter re-synchronizes against actual usage |
+| `NYANBIN_STORAGE_METER_RESYNC_SECONDS` | `3600` | How often the occupancy meter is reconciled against the stored notes; a safety net, since expiry is released on every commit |
 
 ### Kill switches and operator tooling
 

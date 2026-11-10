@@ -66,6 +66,58 @@ async function fillTo(targetBytes: number): Promise<void> {
   }
 }
 
+test('storage held by expired notes is released without waiting for a resync', async () => {
+  // Fill past the hard threshold with notes that only live a few seconds.
+  let filledBytes = 0
+  let lastExpiry = 0
+  while (filledBytes < HARD_PRESSURE_BYTES) {
+    const reservation = await reserveNote(PRESSURE_SERVER, { expiresIn: 10, maxReads: 0 })
+    const { response, envelopeBytes } = await commitNote(PRESSURE_SERVER, reservation, {
+      textBytes: Math.min(40 * 1024, Math.max(64, HARD_PRESSURE_BYTES - filledBytes)),
+    })
+    expect([200, 201]).toContain(response.status)
+    filledBytes += envelopeBytes
+    lastExpiry = Math.max(lastExpiry, reservation.lifecycle.expiresAt)
+  }
+  const whileFull = await reserveNote(PRESSURE_SERVER, { maxReads: 0 })
+  const { response: refused } = await commitNote(PRESSURE_SERVER, whileFull, { textBytes: 64 })
+  await expectErrorBody(refused, 507, 'storage_pressure')
+
+  // Once they have expired the same commit is accepted. The pressure instance
+  // reconciles its meter hourly, so only the release on expiry can explain it.
+  const { promise: expired, resolve } = Promise.withResolvers<void>()
+  setTimeout(resolve, Math.max(0, lastExpiry - Date.now()) + 500)
+  await expired
+  await commitTracked(64)
+})
+
+test('storage held by a note is released by its final read', async () => {
+  const oneRead = await reserveNote(PRESSURE_SERVER, { maxReads: 1 })
+  const { response: stored } = await commitNote(PRESSURE_SERVER, oneRead, { textBytes: 40 * 1024 })
+  expect([200, 201]).toContain(stored.status)
+
+  // A large note no longer fits next to it ...
+  const large = { textBytes: LARGE_COMMIT_THRESHOLD + 4096 }
+  const tooEarly = await reserveNote(PRESSURE_SERVER, { maxReads: 0 })
+  const { response: refused } = await commitNote(PRESSURE_SERVER, tooEarly, large)
+  await expectErrorBody(refused, 507, 'storage_pressure')
+
+  // ... until the only permitted read consumes the first one.
+  const read = await fetch(`${PRESSURE_SERVER}/api/notes/${oneRead.id}/reveal`, { method: 'POST' })
+  expect(read.status).toBe(200)
+  const afterRead = await reserveNote(PRESSURE_SERVER, { maxReads: 0 })
+  const { response: accepted } = await commitNote(PRESSURE_SERVER, afterRead, large)
+  expect([200, 201]).toContain(accepted.status)
+
+  // Give the bytes back so the tests below start from a near-empty meter.
+  const freed = await fetch(`${PRESSURE_SERVER}/api/notes/${afterRead.id}`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ deleteToken: afterRead.deleteToken }),
+  })
+  expect(freed.status).toBe(204)
+})
+
 test('storage pressure brownout: large commits go first, then all commits', async () => {
   // Baseline: an empty meter accepts anything.
   await commitTracked(64)

@@ -19,11 +19,41 @@ redis.call('EXPIRE', KEYS[1], ARGV[4])
 return {'ok', expires_at}
 "#;
 
-// KEYS: 1 reservation, 2 note, 3 meter, 4 writes_small_only switch,
-//       5 meter revision
+// The storage ledger. Every script that adds or removes stored bytes gets
+// these three keys last and changes them together:
+//   meter   the bytes held, which the storage guard compares to the budget
+//   expiry  sorted set of note id by expiry time, so notes that Valkey
+//           expires on its own can be found and released
+//   sizes   hash of note id to the bytes it holds
+// `LEDGER_LUA` is prepended to the scripts below that use it.
+const LEDGER_LUA: &str = r#"
+local meter_key, expiry_key, sizes_key = KEYS[#KEYS - 2], KEYS[#KEYS - 1], KEYS[#KEYS]
+local function hold(id, expires_at, size)
+  redis.call('ZADD', expiry_key, expires_at, id)
+  redis.call('HSET', sizes_key, id, size)
+  redis.call('INCRBY', meter_key, size)
+end
+local function release(id)
+  redis.call('ZREM', expiry_key, id)
+  local size = redis.call('HGET', sizes_key, id)
+  if size then
+    redis.call('HDEL', sizes_key, id)
+    if redis.call('DECRBY', meter_key, size) < 0 then redis.call('SET', meter_key, 0) end
+  end
+end
+-- Releases notes whose expiry has passed, oldest first, at most 1000 per
+-- call. Returns true when the batch was full, so more may be waiting.
+local function reap(now_ms)
+  local expired = redis.call('ZRANGEBYSCORE', expiry_key, '-inf', now_ms, 'LIMIT', 0, 1000)
+  for _, id in ipairs(expired) do release(id) end
+  return #expired == 1000
+end
+"#;
+
+// KEYS: 1 reservation, 2 note, 3 writes_small_only switch, then the ledger
 // ARGV: 1 expires_at, 2 max_reads, 3 delete_hash, 4 envelope, 5 password,
 //       6 size, 7 budget, 8 soft, 9 hard, 10 prefix, 11 small, 12 bucket
-//       quota, 13 client bucket
+//       quota, 13 client bucket, 14 note id
 const COMMIT_SCRIPT: &str = r#"
 local now = redis.call('TIME')
 local minute = math.floor(tonumber(now[1]) / 60)
@@ -41,15 +71,16 @@ if tonumber(ARGV[1]) <= now_ms then
   redis.call('DEL', KEYS[1])
   return {'missing'}
 end
+reap(now_ms)
 local size = tonumber(ARGV[6])
 local small = tonumber(ARGV[11])
-if redis.call('EXISTS', KEYS[4]) ~= 0 and size > small then
+if redis.call('EXISTS', KEYS[3]) ~= 0 and size > small then
   bump('commit_pressure')
   return {'pressure'}
 end
 local budget = tonumber(ARGV[7])
 if budget > 0 then
-  local meter = tonumber(redis.call('GET', KEYS[3])) or 0
+  local meter = tonumber(redis.call('GET', meter_key)) or 0
   if meter >= tonumber(ARGV[9]) or meter + size > budget then
     bump('commit_pressure')
     return {'pressure'}
@@ -73,8 +104,7 @@ end
 redis.call('HSET', KEYS[2], 'protocol', '1', 'envelope', ARGV[4], 'expires_at', ARGV[1], 'max_reads', ARGV[2], 'remaining_reads', ARGV[2], 'delete_hash', ARGV[3], 'password_protected', ARGV[5])
 redis.call('PEXPIREAT', KEYS[2], ARGV[1])
 redis.call('DEL', KEYS[1])
-redis.call('INCRBY', KEYS[3], size)
-redis.call('INCR', KEYS[5])
+hold(ARGV[14], ARGV[1], ARGV[6])
 if bucket_key ~= '' then
   redis.call('INCRBY', bucket_key, size)
   redis.call('EXPIRE', bucket_key, 7200)
@@ -92,7 +122,7 @@ if tonumber(v[2]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} 
 return {'ok', v[2], v[3], v[4], v[5] or '0'}
 "#;
 
-// KEYS: 1 note, 2 meter, 3 meter revision
+// KEYS: 1 note, then the ledger; ARGV: 1 note id
 const REVEAL_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
 local v = redis.call('HMGET', KEYS[1], 'protocol', 'envelope', 'expires_at', 'max_reads', 'remaining_reads')
@@ -102,12 +132,14 @@ local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
 if tonumber(v[3]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} end
 if v[4] ~= '' then
   local remaining = tonumber(v[5])
-  if not remaining or remaining <= 0 then redis.call('DEL', KEYS[1]); return {'missing'} end
+  if not remaining or remaining <= 0 then
+    redis.call('DEL', KEYS[1])
+    release(ARGV[1])
+    return {'missing'}
+  end
   if remaining == 1 then
     redis.call('DEL', KEYS[1])
-    local meter = redis.call('DECRBY', KEYS[2], math.floor(string.len(v[2]) * 3 / 4))
-    if meter < 0 then redis.call('SET', KEYS[2], 0) end
-    redis.call('INCR', KEYS[3])
+    release(ARGV[1])
   else
     redis.call('HINCRBY', KEYS[1], 'remaining_reads', -1)
   end
@@ -115,7 +147,7 @@ end
 return {'ok', v[2]}
 "#;
 
-// KEYS: 1 note, 2 meter, 3 meter revision
+// KEYS: 1 note, then the ledger; ARGV: 1 candidate delete hash, 2 note id
 const DELETE_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
 local stored = redis.call('HGET', KEYS[1], 'delete_hash')
@@ -125,13 +157,8 @@ for index = 1, 64 do
   if string.byte(stored, index) ~= string.byte(ARGV[1], index) then different = 1 end
 end
 if different ~= 0 then return 'invalid' end
-local envelope = redis.call('HGET', KEYS[1], 'envelope')
 redis.call('DEL', KEYS[1])
-if envelope then
-  local meter = redis.call('DECRBY', KEYS[2], math.floor(string.len(envelope) * 3 / 4))
-  if meter < 0 then redis.call('SET', KEYS[2], 0) end
-  redis.call('INCR', KEYS[3])
-end
+release(ARGV[2])
 return 'deleted'
 "#;
 
@@ -235,40 +262,70 @@ if global_count == 1 then redis.call('EXPIRE', KEYS[2], ARGV[1]) end
 return {1, 0}
 "#;
 
-// KEYS: 1 note, 2 meter, 3 meter revision; ARGV: 1 prefix
+// KEYS: 1 note, then the ledger; ARGV: 1 prefix, 2 note id
 const REVOKE_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-local v = redis.call('HMGET', KEYS[1], 'envelope', 'short_code')
-if v[2] then redis.call('DEL', ARGV[1] .. 'short:' .. v[2]) end
+local short_code = redis.call('HGET', KEYS[1], 'short_code')
+if short_code then redis.call('DEL', ARGV[1] .. 'short:' .. short_code) end
 redis.call('DEL', KEYS[1])
-if v[1] then
-  local meter = redis.call('DECRBY', KEYS[2], math.floor(string.len(v[1]) * 3 / 4))
-  if meter < 0 then redis.call('SET', KEYS[2], 0) end
-  redis.call('INCR', KEYS[3])
-end
+release(ARGV[2])
 return 1
 "#;
 
-// Atomically replaces the meter only when no note mutation occurred during
-// the preceding scan. Expiries can only make the snapshot conservatively high.
-const RESYNC_METER_SCRIPT: &str = r#"
-local revision = tonumber(redis.call('GET', KEYS[2])) or 0
-if revision ~= tonumber(ARGV[1]) then return 0 end
-redis.call('SET', KEYS[1], ARGV[2])
-return 1
+// KEYS: the ledger. Returns {1 while more expired notes wait, bytes held}.
+const REAP_SCRIPT: &str = r#"
+local now = redis.call('TIME')
+local more = reap(tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000))
+return {more and 1 or 0, tonumber(redis.call('GET', meter_key)) or 0}
 "#;
+
+// KEYS: the ledger. Sets the meter to the sum of the sizes the ledger holds,
+// which repairs a meter that drifted. Returns {bytes, notes}.
+const RECOUNT_SCRIPT: &str = r#"
+local total, start = 0, 0
+while true do
+  local ids = redis.call('ZRANGE', expiry_key, start, start + 999)
+  if #ids == 0 then break end
+  for _, size in ipairs(redis.call('HMGET', sizes_key, unpack(ids))) do
+    total = total + (tonumber(size) or 0)
+  end
+  start = start + 1000
+end
+redis.call('SET', meter_key, total)
+return {total, redis.call('ZCARD', expiry_key)}
+"#;
+
+// KEYS: note keys, then the ledger; ARGV: the ids of those notes, in order.
+// Enters notes the ledger does not hold yet, which is every note stored
+// before the ledger existed. Returns {bytes, notes}.
+const ADOPT_SCRIPT: &str = r#"
+for index, id in ipairs(ARGV) do
+  if redis.call('HEXISTS', sizes_key, id) == 0 then
+    local expires_at = tonumber(redis.call('HGET', KEYS[index], 'expires_at'))
+    local length = redis.call('HSTRLEN', KEYS[index], 'envelope')
+    if expires_at and length > 0 then hold(id, expires_at, math.floor(length * 3 / 4)) end
+  end
+end
+return {tonumber(redis.call('GET', meter_key)) or 0, redis.call('ZCARD', expiry_key)}
+"#;
+
+fn ledger_script(body: &str) -> Script {
+    Script::new(&[LEDGER_LUA, body].concat())
+}
 
 // `Script::new` hashes its source on every call; build each script once.
 static RESERVE: LazyLock<Script> = LazyLock::new(|| Script::new(RESERVE_SCRIPT));
-static COMMIT: LazyLock<Script> = LazyLock::new(|| Script::new(COMMIT_SCRIPT));
+static COMMIT: LazyLock<Script> = LazyLock::new(|| ledger_script(COMMIT_SCRIPT));
 static INFO: LazyLock<Script> = LazyLock::new(|| Script::new(INFO_SCRIPT));
-static REVEAL: LazyLock<Script> = LazyLock::new(|| Script::new(REVEAL_SCRIPT));
-static DELETE: LazyLock<Script> = LazyLock::new(|| Script::new(DELETE_SCRIPT));
+static REVEAL: LazyLock<Script> = LazyLock::new(|| ledger_script(REVEAL_SCRIPT));
+static DELETE: LazyLock<Script> = LazyLock::new(|| ledger_script(DELETE_SCRIPT));
 static SHORT_CREATE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_CREATE_SCRIPT));
 static SHORT_RESOLVE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_RESOLVE_SCRIPT));
 static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| Script::new(RATE_LIMIT_SCRIPT));
-static REVOKE: LazyLock<Script> = LazyLock::new(|| Script::new(REVOKE_SCRIPT));
-static RESYNC_METER: LazyLock<Script> = LazyLock::new(|| Script::new(RESYNC_METER_SCRIPT));
+static REVOKE: LazyLock<Script> = LazyLock::new(|| ledger_script(REVOKE_SCRIPT));
+static REAP: LazyLock<Script> = LazyLock::new(|| ledger_script(REAP_SCRIPT));
+static RECOUNT: LazyLock<Script> = LazyLock::new(|| ledger_script(RECOUNT_SCRIPT));
+static ADOPT: LazyLock<Script> = LazyLock::new(|| ledger_script(ADOPT_SCRIPT));
 
 pub const SWITCH_NAMES: [&str; 4] = [
     "writes_off",
@@ -398,9 +455,6 @@ impl Store {
     fn reservation_key(&self, id: &str) -> String {
         format!("{}reservation:{id}", self.prefix)
     }
-    fn meter_revision_key(&self) -> String {
-        format!("{}meter:revision", self.prefix)
-    }
     fn note_key(&self, id: &str) -> String {
         format!("{}note:{id}", self.prefix)
     }
@@ -410,8 +464,13 @@ impl Store {
     fn rate_key(&self, operation: &str, bucket: &str) -> String {
         format!("{}rate:{operation}:{bucket}", self.prefix)
     }
-    fn meter_key(&self) -> String {
-        format!("{}meter:bytes", self.prefix)
+    /// The storage ledger: the last three KEYS of every `ledger_script`.
+    fn ledger_keys(&self) -> [String; 3] {
+        [
+            format!("{}meter:bytes", self.prefix),
+            format!("{}meter:expiry", self.prefix),
+            format!("{}meter:sizes", self.prefix),
+        ]
     }
     fn switch_key(&self, name: &str) -> String {
         format!("{}switch:{name}", self.prefix)
@@ -485,9 +544,8 @@ impl Store {
                 COMMIT
                     .key(self.reservation_key(id))
                     .key(self.note_key(id))
-                    .key(self.meter_key())
                     .key(self.switch_key("writes_small_only"))
-                    .key(self.meter_revision_key())
+                    .key(&self.ledger_keys())
                     .arg(lifecycle.expires_at)
                     .arg(max_reads)
                     .arg(delete_hash)
@@ -501,6 +559,7 @@ impl Store {
                     .arg(quota.small_bytes)
                     .arg(quota.bucket_quota)
                     .arg(&quota.client_bucket)
+                    .arg(id)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -546,8 +605,8 @@ impl Store {
             .timed(
                 REVEAL
                     .key(self.note_key(id))
-                    .key(self.meter_key())
-                    .key(self.meter_revision_key())
+                    .key(&self.ledger_keys())
+                    .arg(id)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -564,9 +623,9 @@ impl Store {
             .timed(
                 DELETE
                     .key(self.note_key(id))
-                    .key(self.meter_key())
-                    .key(self.meter_revision_key())
+                    .key(&self.ledger_keys())
                     .arg(candidate_hash)
+                    .arg(id)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -744,72 +803,49 @@ impl Store {
             .len() as u64)
     }
 
+    /// Stored bytes held right now, after releasing whatever has expired.
     pub async fn meter_bytes(&self) -> Result<u64, ()> {
         let mut connection = self.manager.clone();
-        let value: Option<String> = self
-            .timed(
-                redis::cmd("GET")
-                    .arg(self.meter_key())
-                    .query_async(&mut connection),
-            )
-            .await?;
-        match value {
-            None => Ok(0),
-            Some(raw) => raw.parse::<i64>().map(|v| v.max(0) as u64).map_err(|_| ()),
+        loop {
+            let (more, bytes): (i64, i64) = self
+                .timed(REAP.key(&self.ledger_keys()).invoke_async(&mut connection))
+                .await?;
+            if more == 0 {
+                return Ok(bytes.max(0) as u64);
+            }
         }
     }
-    /// Recomputes the storage meter from actual notes. A revision compare-set
-    /// prevents the scan from overwriting concurrent commit/delete/reveal
-    /// mutations. Expiry-only races can make a snapshot conservatively high,
-    /// never low, and the next cadence corrects them.
+
+    /// Reconciles the ledger with the notes that are actually stored:
+    /// releases what has expired, re-sums the meter from the ledger, then
+    /// enters the notes the ledger does not hold (those stored before it
+    /// existed). Each step is one atomic script, so a commit, reveal, or
+    /// delete that runs in between is never overwritten.
     pub async fn resync_meter(&self) -> Result<MeterSnapshot, ()> {
-        for _ in 0..4 {
-            let mut connection = self.manager.clone();
-            let revision: Option<u64> = self
+        self.meter_bytes().await?;
+        let mut connection = self.manager.clone();
+        let ledger = self.ledger_keys();
+        let mut snapshot: (i64, u64) = self
+            .timed(RECOUNT.key(&ledger).invoke_async(&mut connection))
+            .await?;
+        let note_prefix = self.note_key("");
+        let keys = self.scan_keys(&format!("{note_prefix}*")).await?;
+        for page in keys.chunks(200) {
+            let ids: Vec<&str> = page.iter().map(|key| &key[note_prefix.len()..]).collect();
+            snapshot = self
                 .timed(
-                    redis::cmd("GET")
-                        .arg(self.meter_revision_key())
-                        .query_async(&mut connection),
-                )
-                .await?;
-            let revision = revision.unwrap_or(0);
-            let keys = self.scan_keys(&format!("{}note:*", self.prefix)).await?;
-            let mut total_bytes: u64 = 0;
-            let mut notes: u64 = 0;
-            for key in keys {
-                let length: i64 = self
-                    .timed(
-                        redis::cmd("HSTRLEN")
-                            .arg(&key)
-                            .arg("envelope")
-                            .query_async(&mut connection),
-                    )
-                    .await?;
-                if length > 0 {
-                    total_bytes = total_bytes
-                        .checked_add((length as u64).saturating_mul(3) / 4)
-                        .ok_or(())?;
-                    notes += 1;
-                }
-            }
-            let applied: i64 = self
-                .timed(
-                    RESYNC_METER
-                        .key(self.meter_key())
-                        .key(self.meter_revision_key())
-                        .arg(revision)
-                        .arg(total_bytes)
+                    ADOPT
+                        .key(page)
+                        .key(&ledger)
+                        .arg(ids)
                         .invoke_async(&mut connection),
                 )
                 .await?;
-            if applied == 1 {
-                return Ok(MeterSnapshot {
-                    bytes: total_bytes,
-                    notes,
-                });
-            }
         }
-        Err(())
+        Ok(MeterSnapshot {
+            bytes: snapshot.0.max(0) as u64,
+            notes: snapshot.1,
+        })
     }
 
     /// Operator revocation: deletes a note (and its short code) without a
@@ -820,9 +856,9 @@ impl Store {
             .timed(
                 REVOKE
                     .key(self.note_key(id))
-                    .key(self.meter_key())
-                    .key(self.meter_revision_key())
+                    .key(&self.ledger_keys())
                     .arg(&self.prefix)
+                    .arg(id)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -941,27 +977,6 @@ mod tests {
         let delete = REVEAL_SCRIPT.find("redis.call('DEL', KEYS[1])").unwrap();
         let returned = REVEAL_SCRIPT.rfind("return {'ok', v[2]}").unwrap();
         assert!(delete < returned);
-    }
-    #[test]
-    fn reveal_delete_and_revoke_scripts_decrement_the_meter() {
-        // Decoded size of unpadded base64: floor(len * 3 / 4).
-        assert!(REVEAL_SCRIPT.contains("math.floor(string.len(v[2]) * 3 / 4)"));
-        assert!(DELETE_SCRIPT.contains("math.floor(string.len(envelope) * 3 / 4)"));
-        assert!(REVOKE_SCRIPT.contains("math.floor(string.len(v[1]) * 3 / 4)"));
-    }
-    #[test]
-    fn commit_script_orders_small_only_pressure_quota_write() {
-        let small_only = COMMIT_SCRIPT.find("KEYS[4]").unwrap();
-        let pressure = COMMIT_SCRIPT.find("tonumber(ARGV[9])").unwrap();
-        let quota = COMMIT_SCRIPT.find("'bucket'").unwrap();
-        let write = COMMIT_SCRIPT.find("redis.call('HSET', KEYS[2]").unwrap();
-        assert!(small_only < pressure && pressure < quota && quota < write);
-    }
-    #[test]
-    fn commit_script_meters_decoded_bytes_after_write() {
-        let write = COMMIT_SCRIPT.find("redis.call('HSET', KEYS[2]").unwrap();
-        let meter = COMMIT_SCRIPT.find("redis.call('INCRBY', KEYS[3]").unwrap();
-        assert!(write < meter);
     }
     #[test]
     fn short_create_script_gates_on_password_protection() {

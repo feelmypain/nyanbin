@@ -241,9 +241,10 @@ async fn try_static(root: &Path, request: Request<Body>) -> Option<Response> {
     (response.status() != StatusCode::NOT_FOUND).then_some(response)
 }
 
-/// Periodically recomputes the storage meter from actual note sizes so
-/// PEXPIREAT evictions cannot leave permanent drift. Skipped when the budget
-/// is disabled.
+/// Periodically reconciles the storage ledger with the stored notes. Expired
+/// notes are already released on every commit; this pass repairs a meter
+/// that drifted and enters notes stored before the ledger existed. Skipped
+/// when the budget is disabled.
 fn spawn_meter_resync(state: Arc<AppState>) {
     if state.config.storage_budget_bytes == 0 {
         return;

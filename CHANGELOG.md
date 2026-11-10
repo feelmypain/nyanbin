@@ -4,6 +4,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-10
+
 ### Upgrade note
 
 - **`NYANBIN_BUCKET_SECRET` is now required.** Set it to at least 32 random characters (for example `openssl rand -hex 32`) before starting this version; the server and `nyanbin-admin` refuse to start without it. Generate it once per instance and keep it. Existing rate-limit counters and operator blocks do not carry over, because buckets are derived differently (see Changed).

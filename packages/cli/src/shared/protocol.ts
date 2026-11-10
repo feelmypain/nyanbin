@@ -16,6 +16,11 @@ const HEX_HASH_PATTERN = /^[0-9a-f]{64}$/
 const SHORT_CODE_PATTERN = /^[0-9]{6}$/
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
+const BASE64URL_CODES = encoder.encode(BASE64URL)
+const BASE64URL_VALUES = new Uint8Array(128)
+BASE64URL_CODES.forEach((code, value) => {
+  BASE64URL_VALUES[code] = value
+})
 const KEY_DOMAIN = encoder.encode('nyanbin-v1\0')
 const KEY_DOMAIN_PASSWORD = encoder.encode('nyanbin-v1-password\0')
 
@@ -113,19 +118,33 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return result
 }
 
+// Envelopes and attachments reach tens of megabytes and pass through here
+// several times per note, on the browser main thread: both directions work
+// on typed arrays with table lookups instead of per-character strings.
 export function encodeBase64Url(data: Uint8Array): string {
-  let result = ''
-  for (let i = 0; i < data.length; i += 3) {
-    const a = data[i]!
-    const b = data[i + 1]
-    const c = data[i + 2]
-    const value = (a << 16) | ((b ?? 0) << 8) | (c ?? 0)
-    result += BASE64URL[(value >>> 18) & 63]
-    result += BASE64URL[(value >>> 12) & 63]
-    if (b !== undefined) result += BASE64URL[(value >>> 6) & 63]
-    if (c !== undefined) result += BASE64URL[value & 63]
+  const output = new Uint8Array(Math.ceil((data.length * 4) / 3))
+  const whole = data.length - (data.length % 3)
+  let offset = 0
+  let index = 0
+  for (; index < whole; index += 3) {
+    const value = (data[index]! << 16) | (data[index + 1]! << 8) | data[index + 2]!
+    output[offset++] = BASE64URL_CODES[value >>> 18]!
+    output[offset++] = BASE64URL_CODES[(value >>> 12) & 63]!
+    output[offset++] = BASE64URL_CODES[(value >>> 6) & 63]!
+    output[offset++] = BASE64URL_CODES[value & 63]!
   }
-  return result
+  if (index < data.length) {
+    const first = data[index]!
+    output[offset++] = BASE64URL_CODES[first >>> 2]!
+    if (index + 1 < data.length) {
+      const second = data[index + 1]!
+      output[offset++] = BASE64URL_CODES[((first & 3) << 4) | (second >>> 4)]!
+      output[offset++] = BASE64URL_CODES[(second & 15) << 2]!
+    } else {
+      output[offset++] = BASE64URL_CODES[(first & 3) << 4]!
+    }
+  }
+  return decoder.decode(output)
 }
 
 export function decodeBase64Url(value: string, options: { length?: number; label?: string } = {}): Uint8Array<ArrayBuffer> {
@@ -133,21 +152,35 @@ export function decodeBase64Url(value: string, options: { length?: number; label
   if (typeof value !== 'string' || value.length % 4 === 1 || !/^[A-Za-z0-9_-]*$/.test(value)) {
     fail('INVALID_BASE64URL', `${label} must be canonical unpadded base64url`)
   }
-  const output = new Uint8Array(Math.floor((value.length * 6) / 8))
-  let bits = 0
-  let accumulator = 0
+  // The alphabet check above keeps every character code inside the table.
+  const output = new Uint8Array(Math.floor((value.length * 3) / 4))
+  const whole = value.length - (value.length % 4)
   let offset = 0
-  for (const character of value) {
-    accumulator = (accumulator << 6) | BASE64URL.indexOf(character)
-    bits += 6
-    if (bits >= 8) {
-      bits -= 8
-      output[offset++] = (accumulator >>> bits) & 0xff
-      accumulator &= (1 << bits) - 1
-    }
+  let index = 0
+  for (; index < whole; index += 4) {
+    const bits =
+      (BASE64URL_VALUES[value.charCodeAt(index)]! << 18) |
+      (BASE64URL_VALUES[value.charCodeAt(index + 1)]! << 12) |
+      (BASE64URL_VALUES[value.charCodeAt(index + 2)]! << 6) |
+      BASE64URL_VALUES[value.charCodeAt(index + 3)]!
+    output[offset++] = bits >>> 16
+    output[offset++] = (bits >>> 8) & 0xff
+    output[offset++] = bits & 0xff
   }
-  if (bits !== 0 && accumulator !== 0) fail('INVALID_BASE64URL', `${label} has non-zero trailing bits`)
-  if (encodeBase64Url(output) !== value) fail('INVALID_BASE64URL', `${label} must be canonical unpadded base64url`)
+  if (index < value.length) {
+    // Two or three trailing characters carry one or two bytes. Their unused
+    // low bits must be zero, which makes the unpadded encoding canonical.
+    const first = BASE64URL_VALUES[value.charCodeAt(index)]!
+    const second = BASE64URL_VALUES[value.charCodeAt(index + 1)]!
+    output[offset++] = (first << 2) | (second >>> 4)
+    let trailing = second & 15
+    if (index + 2 < value.length) {
+      const third = BASE64URL_VALUES[value.charCodeAt(index + 2)]!
+      output[offset++] = ((second & 15) << 4) | (third >>> 2)
+      trailing = third & 3
+    }
+    if (trailing !== 0) fail('INVALID_BASE64URL', `${label} has non-zero trailing bits`)
+  }
   if (options.length !== undefined && output.length !== options.length) {
     fail('INVALID_BASE64URL', `${label} must decode to ${options.length} bytes`)
   }

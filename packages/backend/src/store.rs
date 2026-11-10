@@ -1,4 +1,4 @@
-use redis::aio::ConnectionManager;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 
@@ -363,7 +363,13 @@ impl Store {
     ) -> Result<Self, String> {
         let client =
             redis::Client::open(url).map_err(|_| "invalid NYANBIN_REDIS_URL".to_string())?;
-        let manager = timeout(command_timeout, ConnectionManager::new(client))
+        // The manager's built-in defaults (500 ms per response, 1 s per
+        // connection attempt) would otherwise cap the configured timeout.
+        let manager_config = ConnectionManagerConfig::new()
+            .set_connection_timeout(Some(command_timeout))
+            .set_response_timeout(Some(command_timeout));
+        let connecting = ConnectionManager::new_with_config(client, manager_config);
+        let manager = timeout(command_timeout, connecting)
             .await
             .map_err(|_| "timed out connecting to Valkey".to_string())?
             .map_err(|_| "could not connect to Valkey".to_string())?;

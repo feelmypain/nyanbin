@@ -41,6 +41,15 @@ local function release(id)
     if redis.call('DECRBY', meter_key, size) < 0 then redis.call('SET', meter_key, 0) end
   end
 end
+-- Removes a stored note before its expiry: the short code that points at
+-- it, the note itself, and its hold on the ledger. Delete, revoke, and the
+-- final read all end a note here, so none of them can leave a part behind.
+local function remove_note(note_key, id, prefix)
+  local short_code = redis.call('HGET', note_key, 'short_code')
+  if short_code then redis.call('DEL', prefix .. 'short:' .. short_code) end
+  redis.call('DEL', note_key)
+  release(id)
+end
 -- Releases notes whose expiry has passed, oldest first, at most 1000 per
 -- call. Returns true when the batch was full, so more may be waiting.
 local function reap(now_ms)
@@ -74,7 +83,7 @@ end
 reap(now_ms)
 local size = tonumber(ARGV[6])
 local small = tonumber(ARGV[11])
-if redis.call('EXISTS', KEYS[3]) ~= 0 and size > small then
+if redis.call('GET', KEYS[3]) == '1' and size > small then
   bump('commit_pressure')
   return {'pressure'}
 end
@@ -122,7 +131,7 @@ if tonumber(v[2]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} 
 return {'ok', v[2], v[3], v[4], v[5] or '0'}
 "#;
 
-// KEYS: 1 note, then the ledger; ARGV: 1 note id
+// KEYS: 1 note, then the ledger; ARGV: 1 note id, 2 prefix
 const REVEAL_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
 local v = redis.call('HMGET', KEYS[1], 'protocol', 'envelope', 'expires_at', 'max_reads', 'remaining_reads')
@@ -133,13 +142,11 @@ if tonumber(v[3]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} 
 if v[4] ~= '' then
   local remaining = tonumber(v[5])
   if not remaining or remaining <= 0 then
-    redis.call('DEL', KEYS[1])
-    release(ARGV[1])
+    remove_note(KEYS[1], ARGV[1], ARGV[2])
     return {'missing'}
   end
   if remaining == 1 then
-    redis.call('DEL', KEYS[1])
-    release(ARGV[1])
+    remove_note(KEYS[1], ARGV[1], ARGV[2])
   else
     redis.call('HINCRBY', KEYS[1], 'remaining_reads', -1)
   end
@@ -147,7 +154,8 @@ end
 return {'ok', v[2]}
 "#;
 
-// KEYS: 1 note, then the ledger; ARGV: 1 candidate delete hash, 2 note id
+// KEYS: 1 note, then the ledger
+// ARGV: 1 candidate delete hash, 2 note id, 3 prefix
 const DELETE_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
 local stored = redis.call('HGET', KEYS[1], 'delete_hash')
@@ -157,8 +165,7 @@ for index = 1, 64 do
   if string.byte(stored, index) ~= string.byte(ARGV[1], index) then different = 1 end
 end
 if different ~= 0 then return 'invalid' end
-redis.call('DEL', KEYS[1])
-release(ARGV[2])
+remove_note(KEYS[1], ARGV[2], ARGV[3])
 return 'deleted'
 "#;
 
@@ -218,6 +225,7 @@ return {'ok', id}
 // ARGV: 1 window, 2 address limit, 3 global limit, 4 prefix, 5 op name,
 //       6 hardened global (0 = none), 7 client bucket
 // Returns {1, 0} allowed; {0, retry_seconds} limited; {-2, 0} disabled.
+// A switch is on only when its value is '1', as `switch_on` reads it.
 const RATE_LIMIT_SCRIPT: &str = r#"
 local now = redis.call('TIME')
 local minute = math.floor(tonumber(now[1]) / 60)
@@ -227,7 +235,7 @@ local function bump(name)
   redis.call('EXPIRE', key, 7200)
 end
 bump(ARGV[5])
-if redis.call('EXISTS', KEYS[4]) ~= 0 then
+if redis.call('GET', KEYS[4]) == '1' then
   bump(ARGV[5] .. '_disabled')
   return {-2, 0}
 end
@@ -249,7 +257,7 @@ local function limited(counter_key, record_bucket)
 end
 if redis.call('EXISTS', KEYS[3]) ~= 0 then return limited(KEYS[3], true) end
 local global_limit = tonumber(ARGV[3])
-if tonumber(ARGV[6]) > 0 and redis.call('EXISTS', KEYS[5]) ~= 0 then
+if tonumber(ARGV[6]) > 0 and redis.call('GET', KEYS[5]) == '1' then
   global_limit = tonumber(ARGV[6])
 end
 local global_count = tonumber(redis.call('GET', KEYS[2])) or 0
@@ -265,10 +273,7 @@ return {1, 0}
 // KEYS: 1 note, then the ledger; ARGV: 1 prefix, 2 note id
 const REVOKE_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-local short_code = redis.call('HGET', KEYS[1], 'short_code')
-if short_code then redis.call('DEL', ARGV[1] .. 'short:' .. short_code) end
-redis.call('DEL', KEYS[1])
-release(ARGV[2])
+remove_note(KEYS[1], ARGV[2], ARGV[1])
 return 1
 "#;
 
@@ -607,6 +612,7 @@ impl Store {
                     .key(self.note_key(id))
                     .key(&self.ledger_keys())
                     .arg(id)
+                    .arg(&self.prefix)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -626,6 +632,7 @@ impl Store {
                     .key(&self.ledger_keys())
                     .arg(candidate_hash)
                     .arg(id)
+                    .arg(&self.prefix)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -971,12 +978,6 @@ mod tests {
         assert_eq!(optional_u32("").unwrap(), None);
         assert_eq!(optional_u32("3").unwrap(), Some(3));
         assert!(optional_u32("-1").is_err());
-    }
-    #[test]
-    fn reveal_script_deletes_terminal_read_before_returning() {
-        let delete = REVEAL_SCRIPT.find("redis.call('DEL', KEYS[1])").unwrap();
-        let returned = REVEAL_SCRIPT.rfind("return {'ok', v[2]}").unwrap();
-        assert!(delete < returned);
     }
     #[test]
     fn short_create_script_gates_on_password_protection() {

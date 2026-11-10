@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createAPI, encryptPayload, generateSecret, hashDeleteToken, PROTOCOL_VERSION, type PrivatePayload } from '../../packages/cli/src/shared/shared'
-import { SERVER } from '../utils'
+import { SERVER, valkeyCli } from '../utils'
 
 const payload: PrivatePayload = {
   kind: 'text',
@@ -9,9 +9,11 @@ const payload: PrivatePayload = {
   files: [],
 }
 
-async function createNote(options: { password?: string } = {}): Promise<{ id: string; deleteToken: string }> {
+async function createNote(
+  options: { password?: string; maxReads?: number } = {},
+): Promise<{ id: string; deleteToken: string }> {
   const api = createAPI({ server: SERVER })
-  const reservation = await api.reserve({ expiresIn: 3600, maxReads: 5 })
+  const reservation = await api.reserve({ expiresIn: 3600, maxReads: options.maxReads ?? 5 })
   const secret = generateSecret()
   const envelope = await encryptPayload(payload, {
     id: reservation.id,
@@ -60,6 +62,22 @@ test('short codes resolve to the note id and are idempotent per note', async () 
   expect(second.code).toBe(first.code)
   const resolved = await api.resolveShort(first.code)
   expect(resolved.id).toBe(id)
+})
+
+test('a short code is removed together with its note', async () => {
+  const api = createAPI({ server: SERVER })
+  const deleted = await createNote({ password: 'nyan' })
+  const { code: deletedCode } = await api.createShort(deleted.id, deleted.deleteToken)
+  await api.deleteNote(deleted.id, deleted.deleteToken)
+
+  const readOnce = await createNote({ password: 'nyan', maxReads: 1 })
+  const { code: readCode } = await api.createShort(readOnce.id, readOnce.deleteToken)
+  await api.reveal(readOnce.id)
+
+  // Both codes stop resolving either way. They must also be gone from the
+  // store: a key left behind keeps its code taken until the note's expiry.
+  const left = await valkeyCli('EXISTS', `nyanbin:test:short:${deletedCode}`, `nyanbin:test:short:${readCode}`)
+  expect(left.trim()).toBe('0')
 })
 
 test('unknown short codes return 404', async () => {

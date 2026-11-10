@@ -118,6 +118,29 @@ test('storage held by a note is released by its final read', async () => {
   expect(freed.status).toBe(204)
 })
 
+test('a switch is on only when its key holds "1"', async () => {
+  // What a hand-typed `SET … 0` leaves behind: `nyanbin-admin stats` shows
+  // these switches as off, so the server must not enforce them either.
+  const writesOff = 'nyanbin:pressure:switch:writes_off'
+  const smallOnly = 'nyanbin:pressure:switch:writes_small_only'
+  await valkeyCli('MSET', writesOff, '0', smallOnly, '0')
+  try {
+    const reservation = await reserveNote(PRESSURE_SERVER, { maxReads: 0 })
+    const { response: stored } = await commitNote(PRESSURE_SERVER, reservation, {
+      textBytes: LARGE_COMMIT_THRESHOLD + 4096,
+    })
+    expect([200, 201]).toContain(stored.status)
+    const freed = await fetch(`${PRESSURE_SERVER}/api/notes/${reservation.id}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deleteToken: reservation.deleteToken }),
+    })
+    expect(freed.status).toBe(204)
+  } finally {
+    await valkeyCli('DEL', writesOff, smallOnly)
+  }
+})
+
 test('storage pressure brownout: large commits go first, then all commits', async () => {
   // Baseline: an empty meter accepts anything.
   await commitTracked(64)

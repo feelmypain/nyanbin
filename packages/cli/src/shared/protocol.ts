@@ -40,12 +40,19 @@ export type NyanbinErrorCode =
 export class NyanbinError extends Error {
   readonly code: NyanbinErrorCode | (string & {})
   readonly status?: number
+  /** Seconds to wait before retrying, from `Retry-After` on an HTTP 429. */
+  readonly retryAfter?: number
 
-  constructor(code: NyanbinErrorCode | (string & {}), message: string, options?: { cause?: unknown; status?: number }) {
+  constructor(
+    code: NyanbinErrorCode | (string & {}),
+    message: string,
+    options?: { cause?: unknown; status?: number; retryAfter?: number },
+  ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'NyanbinError'
     this.code = code
     this.status = options?.status
+    this.retryAfter = options?.retryAfter
   }
 }
 

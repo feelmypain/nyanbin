@@ -121,3 +121,61 @@ test('clients are immutable and concurrent origins stay isolated across awaits',
     ['second', 'https://second.example'],
   ])
 })
+
+test('a 429 error carries Retry-After in seconds', async () => {
+  const limited = (headers) => createAPI({
+    server: 'https://notes.example',
+    fetch: async () => new Response(JSON.stringify({ code: 'rate_limited', message: 'Too many requests' }), { status: 429, headers }),
+  })
+
+  await assert.rejects(
+    limited({ 'Retry-After': '17' }).info(id),
+    (error) => error.code === 'rate_limited' && error.status === 429 && error.retryAfter === 17,
+  )
+  // The HTTP date form, as an intermediary may send it.
+  await assert.rejects(
+    limited({ 'Retry-After': new Date(Date.now() + 90_000).toUTCString() }).info(id),
+    (error) => error.retryAfter > 80 && error.retryAfter <= 90,
+  )
+  await assert.rejects(limited({}).info(id), (error) => error.status === 429 && error.retryAfter === undefined)
+  await assert.rejects(limited({ 'Retry-After': 'soon' }).info(id), (error) => error.retryAfter === undefined)
+
+  const unavailable = createAPI({
+    server: 'https://notes.example',
+    fetch: async () => new Response(JSON.stringify({ code: 'writes_disabled', message: 'off' }), { status: 503, headers: { 'Retry-After': '17' } }),
+  })
+  await assert.rejects(unavailable.info(id), (error) => error.status === 503 && error.retryAfter === undefined)
+})
+
+test('a request that outlives the timeout fails as a network error', async () => {
+  // A server that never answers: the request ends only when its signal fires.
+  const silent = createAPI({
+    server: 'https://notes.example',
+    timeoutMs: 20,
+    fetch: (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason))
+    }),
+  })
+  await assert.rejects(silent.info(id), (error) => error.code === 'NETWORK_ERROR' && /in time/.test(error.message))
+
+  // A server that sends headers and then stalls inside the body.
+  const stalled = createAPI({
+    server: 'https://notes.example',
+    timeoutMs: 20,
+    fetch: async (_url, init) => new Response(
+      new ReadableStream({
+        start(controller) {
+          init.signal.addEventListener('abort', () => controller.error(init.signal.reason))
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ),
+  })
+  await assert.rejects(stalled.info(id), (error) => error.code === 'NETWORK_ERROR' && error.status === 200)
+
+  // A failure that is not the timeout keeps its own message.
+  const refused = createAPI({ server: 'https://notes.example', fetch: async () => { throw new TypeError('fetch failed') } })
+  await assert.rejects(refused.info(id), (error) => error.code === 'NETWORK_ERROR' && /could not reach/.test(error.message))
+
+  assert.throws(() => createAPI({ timeoutMs: 0 }), RangeError)
+})

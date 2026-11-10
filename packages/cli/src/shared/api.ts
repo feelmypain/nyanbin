@@ -89,9 +89,16 @@ export type Status = {
   }
 }
 
+// Long enough for a 10 MiB envelope at about 1 Mbit/s. Without a limit, a
+// server that accepts the connection and never answers holds the caller for
+// as long as the platform allows, which is minutes.
+const DEFAULT_TIMEOUT_MS = 120_000
+
 export type ClientOptions = {
   readonly server: string
   readonly fetch: typeof globalThis.fetch
+  /** Limit for one whole request, response body included. */
+  readonly timeoutMs: number
 }
 
 export type APIClient = {
@@ -159,13 +166,34 @@ function normalizeOptions(options: Partial<ClientOptions>): Readonly<ClientOptio
     }
     server = parsed.origin
   }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('timeoutMs must be a positive integer')
   return Object.freeze({
     server,
     fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
+    timeoutMs,
   })
 }
 
+// `Retry-After` is either whole seconds or an HTTP date.
+function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After')?.trim()
+  if (!value) return undefined
+  if (/^\d+$/.test(value)) return Number(value)
+  const date = Date.parse(value)
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - Date.now()) / 1000))
+}
+
+function unreachable(signal: AbortSignal, cause: unknown, status?: number): NyanbinError {
+  return new NyanbinError(
+    'NETWORK_ERROR',
+    signal.aborted ? 'the Nyanbin server did not respond in time' : 'could not reach the Nyanbin server',
+    { cause, status },
+  )
+}
+
 async function call(client: Readonly<ClientOptions>, options: CallOptions): Promise<unknown> {
+  const signal = AbortSignal.timeout(client.timeoutMs)
   let response: Response
   try {
     response = await client.fetch(`${client.server}/api${options.path}`, {
@@ -173,9 +201,10 @@ async function call(client: Readonly<ClientOptions>, options: CallOptions): Prom
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       mode: 'cors',
       headers: options.body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      signal,
     })
   } catch (cause) {
-    throw new NyanbinError('NETWORK_ERROR', 'could not reach the Nyanbin server', { cause })
+    throw unreachable(signal, cause)
   }
 
   if (!response.ok) {
@@ -190,13 +219,19 @@ async function call(client: Readonly<ClientOptions>, options: CallOptions): Prom
     } catch {
       // Not a JSON error body: keep the generic HTTP error.
     }
-    throw new NyanbinError(code, message, { status: response.status })
+    throw new NyanbinError(code, message, {
+      status: response.status,
+      ...(response.status === 429 ? { retryAfter: retryAfterSeconds(response) } : {}),
+    })
   }
 
   if (options.empty || response.status === 204) return undefined
   try {
     return await response.json()
   } catch (cause) {
+    // The limit covers the body too: a response cut off by it is a network
+    // failure, not a malformed one.
+    if (signal.aborted) throw unreachable(signal, cause, response.status)
     throw new NyanbinError('INVALID_RESPONSE', 'server returned invalid JSON', { cause, status: response.status })
   }
 }

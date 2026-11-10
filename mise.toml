@@ -8,3 +8,5 @@ watchexec = "2.3.2"
 NYANBIN_REDIS_URL = "redis://127.0.0.1:6380/"
 NYANBIN_SERVER = "http://127.0.0.1:3000"
 NYANBIN_MAX_ENVELOPE_BYTES = "10485760"
+# Development value only. A deployment must generate its own (openssl rand -hex 32).
+NYANBIN_BUCKET_SECRET = "dev-only-bucket-secret-not-for-production"

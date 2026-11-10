@@ -5,7 +5,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use ring::rand::SystemRandom;
+use ring::{hmac, rand::SystemRandom};
 use std::{
     net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -18,7 +18,7 @@ use crate::{
     note::{
         CommitRequest, CreateResponse, DeleteRequest, InfoLifecycle, InfoResponse, ReserveRequest,
         ReserveResponse, RevealResponse, ShortRequest, ShortResolveResponse, ShortResponse,
-        generate_delete_token, generate_id, generate_short_code, sha256_hex, validate_commit,
+        generate_delete_token, generate_id, generate_short_code, hex, sha256_hex, validate_commit,
         validate_delete_token, validate_id, validate_reserve, validate_short_code,
     },
     store::{
@@ -414,10 +414,10 @@ async fn enforce(
 /// Pseudonymous per-client bucket shared by rate limits and byte quotas.
 pub fn request_bucket(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> String {
     let ip = client_ip(peer.ip(), headers, &state.config.trusted_proxy_cidrs);
-    pseudonymous_bucket(normalize_client_ip(
-        ip,
-        state.config.rate_limit_ipv6_prefix_bits,
-    ))
+    pseudonymous_bucket(
+        &state.config.bucket_key,
+        normalize_client_ip(ip, state.config.rate_limit_ipv6_prefix_bits),
+    )
 }
 
 fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[ipnet::IpNet]) -> IpAddr {
@@ -463,10 +463,12 @@ fn normalize_client_ip(ip: IpAddr, ipv6_prefix_bits: u8) -> IpAddr {
     IpAddr::V6(Ipv6Addr::from(u128::from(address) & mask))
 }
 
-fn pseudonymous_bucket(ip: IpAddr) -> String {
-    let mut bucket = sha256_hex(ip.to_string().as_bytes());
-    bucket.truncate(32);
-    bucket
+/// HMAC under the instance secret, truncated to 128 bits. Without the secret
+/// a bucket cannot be turned back into an address by hashing candidates,
+/// which a plain digest of the small IPv4 space would allow.
+fn pseudonymous_bucket(key: &hmac::Key, ip: IpAddr) -> String {
+    let tag = hmac::sign(key, ip.to_string().as_bytes());
+    hex(&tag.as_ref()[..16])
 }
 
 #[cfg(test)]
@@ -496,8 +498,13 @@ mod tests {
         );
     }
 
+    fn bucket_key(secret: &str) -> hmac::Key {
+        hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes())
+    }
+
     #[test]
     fn buckets_ipv6_clients_by_configured_prefix() {
+        let key = bucket_key("0123456789abcdef0123456789abcdef");
         let first: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
         let second: IpAddr = "2001:db8:1234:5678:ffff::2".parse().unwrap();
         assert_eq!(
@@ -505,8 +512,23 @@ mod tests {
             normalize_client_ip(second, 64)
         );
         assert_eq!(
-            pseudonymous_bucket(normalize_client_ip(first, 64)),
-            pseudonymous_bucket(normalize_client_ip(second, 64))
+            pseudonymous_bucket(&key, normalize_client_ip(first, 64)),
+            pseudonymous_bucket(&key, normalize_client_ip(second, 64))
+        );
+    }
+
+    #[test]
+    fn bucket_is_a_truncated_hmac_under_the_instance_secret() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        // First 16 bytes of HMAC-SHA-256(secret, "203.0.113.7"). A change
+        // here orphans every stored rate-limit counter and operator block.
+        assert_eq!(
+            pseudonymous_bucket(&bucket_key("0123456789abcdef0123456789abcdef"), ip),
+            "55a7c9ba39c762e973ffcf294361c78f"
+        );
+        assert_ne!(
+            pseudonymous_bucket(&bucket_key("0123456789abcdef0123456789abcdef"), ip),
+            pseudonymous_bucket(&bucket_key("fedcba9876543210fedcba9876543210"), ip)
         );
     }
 

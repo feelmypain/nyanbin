@@ -23,6 +23,8 @@ services:
     image: ${NYANBIN_IMAGE:-nyanbin:latest}
     environment:
       NYANBIN_REDIS_URL: redis://valkey:6379/
+      # Required: generate once with `openssl rand -hex 32` and keep it.
+      NYANBIN_BUCKET_SECRET: ${NYANBIN_BUCKET_SECRET:?set NYANBIN_BUCKET_SECRET to at least 32 random characters}
       # Set only when the proxy address is stable and trusted.
       NYANBIN_TRUSTED_PROXY_CIDRS: ""
       # Per-client writes share a bucket across this many IPv6 prefix bits (/64 by default).
@@ -47,6 +49,6 @@ services:
       - traefik.http.services.nyanbin.loadbalancer.server.port=8000
 ```
 
-Start it with `docker compose up -d` and confirm that `/api/ready` returns HTTP 200. Valkey is deliberately ephemeral: restarts discard notes. Keep the service off public networks, retain `noeviction`, and size `--maxmemory` for the configured envelope and traffic limits.
+Put `NYANBIN_BUCKET_SECRET=<output of openssl rand -hex 32>` in the `.env` file next to the Compose file; the app refuses to start without it. Then start the stack with `docker compose up -d` and confirm that `/api/ready` returns HTTP 200. Valkey is deliberately ephemeral: restarts discard notes. Keep the service off public networks, retain `noeviction`, and size `--maxmemory` for the configured envelope and traffic limits.
 
 `NYANBIN_RATE_LIMIT_REQUESTS` limits each normalized client bucket, while `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` limits address rotation across the instance; reservation and commit each have their own counters under both ceilings. IPv4 clients are bucketed by address; IPv6 clients are bucketed by `NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS` (0–128, default 64) so privacy-address rotation within a subnet does not multiply capacity. Choose the IPv6 prefix for the networks serving your users, and size the global ceiling for the instance rather than per replica because counters live in shared Valkey.

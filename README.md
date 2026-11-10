@@ -107,8 +107,11 @@ Requirements: Docker with the Compose plugin and a local Nyanbin checkout. From 
 
 ```sh
 docker build --tag nyanbin:latest .
+echo "NYANBIN_BUCKET_SECRET=$(openssl rand -hex 32)" >> .env
 docker compose up -d
 ```
+
+`NYANBIN_BUCKET_SECRET` is the one setting without a default: the app refuses to start without at least 32 random characters. It keys the pseudonymous client buckets, so generate it once per instance and keep it; a new value orphans the existing rate-limit counters and operator blocks.
 
 Open `http://localhost:8000` and check dependency readiness with:
 
@@ -182,6 +185,7 @@ Configuration is by environment variable. Durations are seconds; `expiresAt` val
 | `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` | `600` | Global per-operation ceiling per fixed window across rotating clients |
 | `NYANBIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Fixed window shared by every per-client and global rate limit |
 | `NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS` | `64` | IPv6 prefix length grouped into one client bucket (`0`–`128`) |
+| `NYANBIN_BUCKET_SECRET` | none, required | At least 32 random characters that key the pseudonymous client buckets; the server refuses to start without it |
 | `NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS` | `10` | Short-code creation attempts allowed per client bucket and fixed window |
 | `NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS` | `60` | Short-code resolutions allowed per client bucket and fixed window |
 | `NYANBIN_TRUSTED_PROXY_CIDRS` | empty | Comma-separated proxy CIDRs allowed to supply forwarded client addresses |
@@ -324,7 +328,7 @@ With `ssl_verify_client on`, a request that reaches the origin directly — even
 
 ### In-app rate limiting
 
-Nyanbin meters every API operation in Valkey using fixed windows with **per-operation, per-client pseudonymous buckets** plus **per-operation global ceilings** that hold even when attackers rotate addresses. Client buckets are derived from the client address (IPv6 clients are normalized to the operator-configured prefix, `/64` by default); raw addresses are not stored as bucket keys. Rejected requests receive `429 rate_limited` with a `Retry-After` header.
+Nyanbin meters every API operation in Valkey using fixed windows with **per-operation, per-client pseudonymous buckets** plus **per-operation global ceilings** that hold even when attackers rotate addresses. A client bucket is an HMAC of the client address under `NYANBIN_BUCKET_SECRET` (IPv6 clients are normalized to the operator-configured prefix, `/64` by default): raw addresses are not stored, and a bucket cannot be turned back into an address without the secret. Rejected requests receive `429 rate_limited` with a `Retry-After` header.
 
 | Variable | Default | Purpose |
 | --- | ---: | --- |

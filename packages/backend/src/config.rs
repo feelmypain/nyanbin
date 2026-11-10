@@ -1,4 +1,5 @@
 use ipnet::IpNet;
+use ring::hmac;
 use std::{env, net::SocketAddr, path::PathBuf, str::FromStr, time::Duration};
 
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -35,6 +36,7 @@ const DEFAULT_RATE_LIMIT_DELETE_REQUESTS: u32 = 30;
 const DEFAULT_STORAGE_BUDGET_BYTES: u64 = 134_217_728;
 const DEFAULT_BUCKET_BYTES_PER_HOUR: u64 = 67_108_864;
 const DEFAULT_STORAGE_METER_RESYNC_SECONDS: u64 = 3_600;
+const MIN_BUCKET_SECRET_BYTES: usize = 32;
 const DEFAULT_BRANDING_NAME: &str = "Nyanbin";
 // Empty by default so the frontend falls back to its localized instance description.
 const DEFAULT_BRANDING_DESCRIPTION: &str = "";
@@ -96,6 +98,8 @@ pub struct Config {
     pub rate_limits: RateLimits,
     pub rate_limit_window: Duration,
     pub rate_limit_ipv6_prefix_bits: u8,
+    /// Keys the pseudonymous client buckets; from `NYANBIN_BUCKET_SECRET`.
+    pub bucket_key: hmac::Key,
     pub trusted_proxy_cidrs: Vec<IpNet>,
     pub cors: CorsPolicy,
     pub storage_budget_bytes: u64,
@@ -156,6 +160,7 @@ impl Config {
             DEFAULT_RATE_LIMIT_IPV6_PREFIX_BITS,
         )?;
         let rate_limit_ipv6_prefix_bits = validate_ipv6_prefix_bits(rate_limit_ipv6_prefix_bits)?;
+        let bucket_key = bucket_key(&parse_env_string("NYANBIN_BUCKET_SECRET", "")?)?;
         let trusted_proxy_cidrs =
             parse_cidrs(&parse_env_string("NYANBIN_TRUSTED_PROXY_CIDRS", "")?)?;
         let cors = parse_cors(&parse_env_string("NYANBIN_CORS_ORIGINS", "")?)?;
@@ -217,6 +222,7 @@ impl Config {
             rate_limits,
             rate_limit_window: Duration::from_secs(rate_limit_window_seconds),
             rate_limit_ipv6_prefix_bits,
+            bucket_key,
             trusted_proxy_cidrs,
             cors,
             storage_budget_bytes,
@@ -379,6 +385,18 @@ fn parse_env_string(name: &str, default: &str) -> Result<String, String> {
     }
 }
 
+/// The secret has no default on purpose: a value shipped in the source would
+/// let anyone turn a bucket back into the address behind it.
+fn bucket_key(secret: &str) -> Result<hmac::Key, String> {
+    let secret = secret.trim();
+    if secret.len() < MIN_BUCKET_SECRET_BYTES {
+        return Err(format!(
+            "NYANBIN_BUCKET_SECRET is required: set it to at least {MIN_BUCKET_SECRET_BYTES} random characters, for example the output of `openssl rand -hex 32`"
+        ));
+    }
+    Ok(hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()))
+}
+
 fn bounded_text(name: &str, default: &str, max: usize) -> Result<String, String> {
     let value = parse_env_string(name, default)?;
     if value.len() > max || value.chars().any(|c| c.is_control()) {
@@ -437,6 +455,15 @@ mod tests {
     #[test]
     fn parses_empty_cidr_list() {
         assert!(parse_cidrs("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn bucket_secret_is_required_and_must_not_be_short() {
+        assert!(bucket_key("").is_err());
+        assert!(bucket_key("   ").is_err());
+        assert!(bucket_key(&"x".repeat(MIN_BUCKET_SECRET_BYTES - 1)).is_err());
+        assert!(bucket_key(&format!(" {} \n", "x".repeat(MIN_BUCKET_SECRET_BYTES - 1))).is_err());
+        assert!(bucket_key(&"x".repeat(MIN_BUCKET_SECRET_BYTES)).is_ok());
     }
 
     #[test]

@@ -17,6 +17,8 @@ services:
     image: ${NYANBIN_IMAGE:-nyanbin:latest}
     environment:
       NYANBIN_REDIS_URL: redis://valkey:6379/
+      # Required: generate once with `openssl rand -hex 32` and keep it.
+      NYANBIN_BUCKET_SECRET: ${NYANBIN_BUCKET_SECRET:?set NYANBIN_BUCKET_SECRET to at least 32 random characters}
     depends_on:
       valkey:
         condition: service_healthy

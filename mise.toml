@@ -5,6 +5,6 @@ rust = "1.95"
 watchexec = "2.3.2"
 
 [env]
-NYANBIN_REDIS_URL = "redis://127.0.0.1:6379/"
+NYANBIN_REDIS_URL = "redis://127.0.0.1:6380/"
 NYANBIN_SERVER = "http://127.0.0.1:3000"
 NYANBIN_MAX_ENVELOPE_BYTES = "10485760"

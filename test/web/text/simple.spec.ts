@@ -9,8 +9,8 @@ test.describe('web text flow', () => {
     expect(await page.evaluate(() => '__nyanbin_xss' in window)).toBe(false)
   })
 
-  test('requires the optional password second factor', async ({ page }) => {
-    const text = 'The password is only a second factor.'
+  test('reveals a password-protected note with its password', async ({ page }) => {
+    const text = 'Only the password opens this note.'
     const password = 'correct horse battery staple'
     const link = await createNoteSuccessfully(page, { text, password })
     await checkLinkForText(page, { link, text, password })

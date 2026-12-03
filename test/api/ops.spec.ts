@@ -14,10 +14,27 @@ test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs r
 test.describe.configure({ mode: 'serial' })
 
 // Mirrors the pressure service overrides in docker-compose.dev.yaml.
-const STORAGE_BUDGET = 100_000
+const STORAGE_BUDGET = 250_000
 const LARGE_COMMIT_THRESHOLD = 65_536
-const SOFT_PRESSURE_BYTES = Math.ceil(STORAGE_BUDGET * 0.9)
-const HARD_PRESSURE_BYTES = Math.ceil(STORAGE_BUDGET * 0.98)
+const SOFT_PRESSURE_BYTES = (STORAGE_BUDGET / 10) * 9
+const HARD_PRESSURE_BYTES = (STORAGE_BUDGET / 50) * 49
+
+// Mirrors `stored_footprint` in packages/backend/src/store.rs: the meter counts
+// a note's envelope as stored (base64url text, plus its string header) rounded
+// up to the allocator's size class, plus a fixed 1024 bytes per note.
+function storedFootprint(envelopeBytes: number): number {
+  const stored = Math.ceil((envelopeBytes * 4) / 3) + 16
+  let step = 16
+  while (step * 8 < stored) step *= 2
+  return Math.ceil(stored / step) * step + 1024
+}
+
+// Text for a note whose footprint stays within `gap` meter bytes, capped at
+// 40 KiB so fills stay far below the large-commit line: base64 adds a third,
+// size classes up to a quarter more, and framing ~150 bytes.
+function textFor(gap: number): number {
+  return Math.min(40 * 1024, Math.max(64, Math.floor((gap - 1024) * 0.6) - 200))
+}
 
 const committed: Array<Pick<ApiReservation, 'id' | 'deleteToken'>> = []
 let occupiedBytes = 0
@@ -37,7 +54,7 @@ async function commitTracked(textBytes: number): Promise<void> {
     response.status,
   )
   committed.push({ id: reservation.id, deleteToken: reservation.deleteToken })
-  occupiedBytes += envelopeBytes
+  occupiedBytes += storedFootprint(envelopeBytes)
 }
 
 test.beforeAll(async () => {
@@ -57,13 +74,10 @@ test.afterAll(async () => {
   }
 })
 
-// Approaches a meter target from below without overshooting the next threshold: each
-// chunk is sized to the remaining gap (envelope framing adds ~150 bytes over the text).
+// Approaches a meter target from below without overshooting the next threshold:
+// each chunk fits the remaining gap, and only the last, smallest one crosses it.
 async function fillTo(targetBytes: number): Promise<void> {
-  while (occupiedBytes < targetBytes) {
-    const gap = targetBytes - occupiedBytes
-    await commitTracked(Math.min(40 * 1024, Math.max(64, gap)))
-  }
+  while (occupiedBytes < targetBytes) await commitTracked(textFor(targetBytes - occupiedBytes))
 }
 
 test('storage held by expired notes is released without waiting for a resync', async () => {
@@ -73,10 +87,10 @@ test('storage held by expired notes is released without waiting for a resync', a
   while (filledBytes < HARD_PRESSURE_BYTES) {
     const reservation = await reserveNote(PRESSURE_SERVER, { expiresIn: 10, maxReads: 0 })
     const { response, envelopeBytes } = await commitNote(PRESSURE_SERVER, reservation, {
-      textBytes: Math.min(40 * 1024, Math.max(64, HARD_PRESSURE_BYTES - filledBytes)),
+      textBytes: textFor(HARD_PRESSURE_BYTES - filledBytes),
     })
     expect([200, 201]).toContain(response.status)
-    filledBytes += envelopeBytes
+    filledBytes += storedFootprint(envelopeBytes)
     lastExpiry = Math.max(lastExpiry, reservation.lifecycle.expiresAt)
   }
   const whileFull = await reserveNote(PRESSURE_SERVER, { maxReads: 0 })
@@ -93,7 +107,7 @@ test('storage held by expired notes is released without waiting for a resync', a
 
 test('storage held by a note is released by its final read', async () => {
   const oneRead = await reserveNote(PRESSURE_SERVER, { maxReads: 1 })
-  const { response: stored } = await commitNote(PRESSURE_SERVER, oneRead, { textBytes: 40 * 1024 })
+  const { response: stored } = await commitNote(PRESSURE_SERVER, oneRead, { textBytes: 120 * 1024 })
   expect([200, 201]).toContain(stored.status)
 
   // A large note no longer fits next to it ...

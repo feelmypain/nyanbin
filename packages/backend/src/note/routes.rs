@@ -18,12 +18,12 @@ use crate::{
     note::{
         CommitRequest, CreateResponse, DeleteRequest, InfoLifecycle, InfoResponse, ReserveRequest,
         ReserveResponse, RevealResponse, ShortRequest, ShortResolveResponse, ShortResponse,
-        generate_delete_token, generate_id, generate_short_code, hex, sha256_hex, validate_commit,
-        validate_delete_token, validate_id, validate_reserve, validate_short_code,
+        decoded_len, generate_delete_token, generate_id, generate_short_code, hex, sha256_hex,
+        validate_commit, validate_delete_token, validate_id, validate_reserve, validate_short_code,
     },
     store::{
         CommitQuota, CommitResult, DeleteResult, RateCheck, RateDecision, ReserveResult,
-        ShortCreateResult,
+        ShortCreateResult, stored_footprint,
     },
 };
 
@@ -87,11 +87,11 @@ pub async fn commit(
     validate_id(&id)?;
     let Json(request) = payload.map_err(json_rejection)?;
     validate_commit(&id, &request, &state.config)?;
-    // Canonical unpadded base64url: decoded size is exactly len * 3 / 4.
-    let envelope_bytes = (request.envelope.len() as u64) * 3 / 4;
+    let envelope_chars = request.envelope.len() as u64;
     let budget = state.config.storage_budget_bytes;
     let quota = CommitQuota {
-        envelope_bytes,
+        envelope_bytes: decoded_len(envelope_chars),
+        stored_bytes: stored_footprint(envelope_chars),
         budget_bytes: budget,
         soft_bytes: budget / 10 * 9,
         hard_bytes: budget / 50 * 49,
@@ -334,7 +334,7 @@ pub async fn reveal_rate_limit(
 }
 
 /// Short create/resolve: `short_off` kill switch; resolve additionally
-/// tightens its global ceiling to a tenth while the enumeration tripwire
+/// tightens its limits to a tenth while the enumeration tripwire
 /// (`resolve_hardened`) is armed.
 pub async fn short_rate_limit(
     State(state): State<Arc<AppState>>,
@@ -346,7 +346,7 @@ pub async fn short_rate_limit(
         Method::POST => ("short_create", state.config.rate_limits.short_create, None),
         Method::GET | Method::HEAD => {
             let limit = state.config.rate_limits.short_resolve;
-            ("short_resolve", limit, Some(hardened_ceiling(limit.global)))
+            ("short_resolve", limit, Some(hardened_limit(limit)))
         }
         _ => return Err(unsupported_rate_limit_operation()),
     };
@@ -363,11 +363,15 @@ pub async fn short_rate_limit(
     Ok(next.run(request).await)
 }
 
-/// Global ceiling for short-resolve while the enumeration tripwire is armed:
-/// a tenth of the configured cap, but never zero (which would mean unlimited
-/// in the limiter script).
-fn hardened_ceiling(global: u32) -> u32 {
-    (global / 10).max(1)
+/// Short-resolve limits while the enumeration tripwire is armed: a tenth of
+/// each configured cap, but never zero (which would mean unlimited in the
+/// limiter script). The per-client cap shrinks too, or one client could
+/// spend the whole reduced global allowance and lock everyone else out.
+fn hardened_limit(limit: OpLimit) -> OpLimit {
+    OpLimit {
+        address: (limit.address / 10).max(1),
+        global: (limit.global / 10).max(1),
+    }
 }
 
 fn unsupported_rate_limit_operation() -> ApiError {
@@ -385,7 +389,7 @@ async fn enforce(
     operation: &'static str,
     limit: OpLimit,
     disable_switch: Option<&'static str>,
-    hardened_global: Option<u32>,
+    hardened: Option<OpLimit>,
 ) -> Result<(), ApiError> {
     let bucket = request_bucket(state, peer, headers);
     let decision = state
@@ -394,10 +398,9 @@ async fn enforce(
             operation,
             bucket: &bucket,
             window: state.config.rate_limit_window,
-            address_limit: limit.address,
-            global_limit: limit.global,
+            limit,
             disable_switch,
-            hardened_global,
+            hardened,
         })
         .await
         .map_err(|_| ApiError::storage())?;
@@ -420,32 +423,50 @@ pub fn request_bucket(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -
     )
 }
 
+/// The address a request is bucketed under. Behind trusted proxies that is
+/// the nearest untrusted hop in `X-Forwarded-For`, read from the right: the
+/// proxies appended those entries, while everything left of the client was
+/// sent by the client and is never parsed, so junk there cannot move it to
+/// another bucket. A malformed entry among the trusted hops leaves nothing
+/// to attribute the request to, and the peer is used.
 fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[ipnet::IpNet]) -> IpAddr {
-    if !trusted.iter().any(|network| network.contains(&peer)) {
+    // A dual-stack listener reports IPv4 peers as IPv4-mapped IPv6, which
+    // would never match an IPv4 CIDR.
+    let peer = peer.to_canonical();
+    let is_trusted = |address: &IpAddr| trusted.iter().any(|network| network.contains(address));
+    if !is_trusted(&peer) {
         return peer;
     }
     // Repeated header lines are one list, in order. A proxy that adds its own
     // line instead of appending must not be skipped, or the client-supplied
     // first line would choose the bucket.
-    let mut chain = Vec::new();
-    for value in headers.get_all("x-forwarded-for") {
-        let Ok(value) = value.to_str() else {
-            return peer;
-        };
-        for entry in value.split(',') {
-            let Ok(address) = entry.trim().parse::<IpAddr>() else {
+    for line in headers.get_all("x-forwarded-for").iter().rev() {
+        for entry in line.as_bytes().rsplit(|&byte| byte == b',') {
+            let entry = entry.trim_ascii();
+            // An empty list element is allowed and carries nothing.
+            if entry.is_empty() {
+                continue;
+            }
+            let Some(address) = parse_forwarded_address(entry) else {
                 return peer;
             };
-            chain.push(address);
-        }
-    }
-    chain.push(peer);
-    for address in chain.into_iter().rev() {
-        if !trusted.iter().any(|network| network.contains(&address)) {
-            return address;
+            if !is_trusted(&address) {
+                return address;
+            }
         }
     }
     peer
+}
+
+/// One `X-Forwarded-For` entry: a bare address, or the `ip:port` and
+/// `[ipv6]:port` forms some proxies write.
+fn parse_forwarded_address(entry: &[u8]) -> Option<IpAddr> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    let address = entry
+        .parse::<IpAddr>()
+        .or_else(|_| entry.parse::<SocketAddr>().map(|socket| socket.ip()))
+        .ok()?;
+    Some(address.to_canonical())
 }
 
 fn normalize_client_ip(ip: IpAddr, ipv6_prefix_bits: u8) -> IpAddr {
@@ -474,6 +495,7 @@ fn pseudonymous_bucket(key: &hmac::Key, ip: IpAddr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
     use std::str::FromStr;
 
     #[test]
@@ -547,15 +569,68 @@ mod tests {
     }
 
     #[test]
-    fn invalid_forwarded_chain_falls_back_to_peer() {
+    fn junk_left_of_the_client_cannot_move_the_bucket() {
+        let trusted = [ipnet::IpNet::from_str("10.0.0.0/8").unwrap()];
+        let peer: IpAddr = "10.1.2.3".parse().unwrap();
+        let client: IpAddr = "203.0.113.2".parse().unwrap();
+        for sent in [
+            &b"198.51.100.9, invalid, 203.0.113.2"[..],
+            b"\xff\xfe, 203.0.113.2",
+            b"unknown,203.0.113.2, 10.0.0.5",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", HeaderValue::from_bytes(sent).unwrap());
+            assert_eq!(client_ip(peer, &headers, &trusted), client);
+        }
+    }
+
+    #[test]
+    fn malformed_trusted_hop_falls_back_to_peer() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
-            "198.51.100.9, invalid, 203.0.113.2".parse().unwrap(),
+            "203.0.113.2, invalid, 10.0.0.5".parse().unwrap(),
         );
         let peer: IpAddr = "10.1.2.3".parse().unwrap();
         let trusted = [ipnet::IpNet::from_str("10.0.0.0/8").unwrap()];
         assert_eq!(client_ip(peer, &headers, &trusted), peer);
+    }
+
+    #[test]
+    fn forwarded_entries_may_carry_ports_and_empty_elements() {
+        let trusted = [ipnet::IpNet::from_str("10.0.0.0/8").unwrap()];
+        let peer: IpAddr = "10.1.2.3".parse().unwrap();
+        for (sent, expected) in [
+            ("203.0.113.2:51234", "203.0.113.2"),
+            ("[2001:db8::7]:443, 10.0.0.5", "2001:db8::7"),
+            ("203.0.113.2, ,", "203.0.113.2"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", sent.parse().unwrap());
+            assert_eq!(
+                client_ip(peer, &headers, &trusted),
+                expected.parse::<IpAddr>().unwrap(),
+                "{sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_match_ipv4_networks() {
+        let trusted = [ipnet::IpNet::from_str("172.16.0.0/12").unwrap()];
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "::ffff:203.0.113.2".parse().unwrap());
+        // A dual-stack listener reports the proxy as ::ffff:172.18.0.1.
+        let peer: IpAddr = "::ffff:172.18.0.1".parse().unwrap();
+        assert_eq!(
+            client_ip(peer, &headers, &trusted),
+            "203.0.113.2".parse::<IpAddr>().unwrap()
+        );
+        let untrusted: IpAddr = "::ffff:198.51.100.4".parse().unwrap();
+        assert_eq!(
+            client_ip(untrusted, &headers, &trusted),
+            "198.51.100.4".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]
@@ -572,9 +647,10 @@ mod tests {
     }
 
     #[test]
-    fn hardened_resolve_ceiling_is_a_tenth_with_floor_one() {
-        assert_eq!(hardened_ceiling(600), 60);
-        assert_eq!(hardened_ceiling(5), 1);
-        assert_eq!(hardened_ceiling(0), 1);
+    fn hardened_resolve_limits_are_a_tenth_with_floor_one() {
+        let limit = |address, global| OpLimit { address, global };
+        assert_eq!(hardened_limit(limit(60, 600)), limit(6, 60));
+        assert_eq!(hardened_limit(limit(5, 5)), limit(1, 1));
+        assert_eq!(hardened_limit(limit(0, 0)), limit(1, 1));
     }
 }

@@ -27,6 +27,9 @@ const DEFAULT_REDIS_TIMEOUT_MS: u64 = 2_000;
 const DEFAULT_RATE_LIMIT_REQUESTS: u32 = 30;
 const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: u64 = 60;
 const DEFAULT_RATE_LIMIT_GLOBAL_REQUESTS: u32 = 600;
+/// Info and reveal default to this multiple of the shared global ceiling.
+const READ_GLOBAL_MULTIPLIER: u32 = 20;
+const MAX_GLOBAL_LIMIT: u32 = 10_000_000;
 const DEFAULT_RATE_LIMIT_IPV6_PREFIX_BITS: u8 = 64;
 const DEFAULT_RATE_LIMIT_SHORT_CREATE_REQUESTS: u32 = 10;
 const DEFAULT_RATE_LIMIT_SHORT_RESOLVE_REQUESTS: u32 = 60;
@@ -198,9 +201,9 @@ impl Config {
             || redis_prefix.chars().any(char::is_whitespace)
             || redis_prefix
                 .chars()
-                .any(|c| matches!(c, '*' | '?' | '[' | ']'))
+                .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\'))
         {
-            return Err("NYANBIN_REDIS_PREFIX must be 1-128 non-whitespace characters without Redis glob metacharacters (* ? [ ])".into());
+            return Err("NYANBIN_REDIS_PREFIX must be 1-128 non-whitespace characters without Redis glob metacharacters (* ? [ ] \\)".into());
         }
         Ok(Self {
             listen_addr: parse_env_string("NYANBIN_LISTEN_ADDR", DEFAULT_LISTEN_ADDR)?
@@ -266,43 +269,62 @@ fn parse_rate_limits() -> Result<RateLimits, String> {
         "NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS",
         DEFAULT_RATE_LIMIT_GLOBAL_REQUESTS,
     )?;
-    let per_op = |name: &str| -> Result<u32, String> {
+    // Reads are cheap, and they are how recipients open their notes. A
+    // ceiling sized for writes would let a flood from many addresses lock
+    // every recipient out, so reads get more room unless pinned per op.
+    let read_global = read_global_default(fallback_global);
+    let per_op = |name: &str, default: u32| -> Result<u32, String> {
         match env::var(name) {
-            Err(env::VarError::NotPresent) => Ok(fallback_global),
-            Ok(value) if value.trim().is_empty() => Ok(fallback_global),
-            _ => global_limit(name, fallback_global),
+            Err(env::VarError::NotPresent) => Ok(default),
+            Ok(value) if value.trim().is_empty() => Ok(default),
+            _ => global_limit(name, default),
         }
     };
     Ok(RateLimits {
         reserve: OpLimit {
             address: write_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS")?,
+            global: per_op(
+                "NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS",
+                fallback_global,
+            )?,
         },
         commit: OpLimit {
             address: write_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS")?,
+            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS", fallback_global)?,
         },
         reveal: OpLimit {
             address: reveal_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS")?,
+            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS", read_global)?,
         },
         info: OpLimit {
             address: info_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS")?,
+            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS", read_global)?,
         },
         delete: OpLimit {
             address: delete_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS")?,
+            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS", fallback_global)?,
         },
         short_create: OpLimit {
             address: short_create_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS")?,
+            global: per_op(
+                "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS",
+                fallback_global,
+            )?,
         },
         short_resolve: OpLimit {
             address: short_resolve_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS")?,
+            global: per_op(
+                "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS",
+                fallback_global,
+            )?,
         },
     })
+}
+
+fn read_global_default(fallback_global: u32) -> u32 {
+    fallback_global
+        .saturating_mul(READ_GLOBAL_MULTIPLIER)
+        .min(MAX_GLOBAL_LIMIT)
 }
 
 fn bounded_limit(name: &str, default: u32) -> Result<u32, String> {
@@ -315,8 +337,8 @@ fn bounded_limit(name: &str, default: u32) -> Result<u32, String> {
 
 fn global_limit(name: &str, default: u32) -> Result<u32, String> {
     let value = parse_env(name, default)?;
-    if value == 0 || value > 10_000_000 {
-        return Err(format!("{name} must be between 1 and 10000000"));
+    if value == 0 || value > MAX_GLOBAL_LIMIT {
+        return Err(format!("{name} must be between 1 and {MAX_GLOBAL_LIMIT}"));
     }
     Ok(value)
 }
@@ -451,6 +473,13 @@ fn parse_cidrs(value: &str) -> Result<Vec<IpNet>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ceilings_default_to_a_multiple_of_the_shared_one() {
+        assert_eq!(read_global_default(600), 12_000);
+        assert_eq!(read_global_default(300), 6_000);
+        assert_eq!(read_global_default(MAX_GLOBAL_LIMIT), MAX_GLOBAL_LIMIT);
+    }
 
     #[test]
     fn parses_empty_cidr_list() {

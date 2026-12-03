@@ -1,24 +1,49 @@
 use axum::{
     Router,
     body::Body,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
+    handler::Handler,
     http::{
-        Extensions, HeaderMap, HeaderValue, StatusCode, Uri, Version,
-        header::{CACHE_CONTROL, CONTENT_TYPE},
+        Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version,
+        header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
-use tower_http::{
-    compression::{CompressionLayer, DefaultPredicate, Predicate},
-    services::ServeDir,
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
 };
+use std::{io, path::Path, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, time::timeout};
+use tower_http::{
+    compression::{
+        CompressionLayer, Predicate,
+        predicate::{NotForContentType, SizeAbove},
+    },
+    services::ServeDir,
+    timeout::RequestBodyTimeoutLayer,
+};
+use tower_service::Service as _;
 
 use nyanbin::{
     AppState, config::Config, cors, csp, error::ApiError, health, note, status, store::Store,
 };
+
+/// Every request body but a commit's is a few dozen bytes of JSON.
+const SMALL_BODY_LIMIT: usize = 16 * 1024;
+/// How long a client may take to send a request's headers. hyper also
+/// starts this clock while a keep-alive connection waits for its next
+/// request, so it bounds idle connections too.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest pause allowed between chunks of a request body.
+const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long shutdown waits for in-flight requests. `docker stop` sends
+/// SIGKILL after ten seconds.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(9);
+/// Bound on one storage-ledger maintenance pass.
+const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[tokio::main]
 async fn main() {
@@ -40,6 +65,7 @@ async fn run() -> Result<(), String> {
         .ping()
         .await
         .map_err(|_| "Valkey readiness check failed".to_string())?;
+    warn_on_memory_headroom(&config, &store).await;
     let body_limit = config.http_body_limit();
     let listen_addr = config.listen_addr;
     let state = Arc::new(AppState { config, store });
@@ -55,7 +81,7 @@ async fn run() -> Result<(), String> {
         )
         .route(
             "/{id}",
-            put(note::commit)
+            put(note::commit.layer(DefaultBodyLimit::max(body_limit)))
                 .get(note::info)
                 .delete(note::delete_note)
                 .route_layer(middleware::from_fn_with_state(
@@ -100,21 +126,23 @@ async fn run() -> Result<(), String> {
     let app = Router::new()
         .nest("/api", api)
         .fallback(serve_frontend)
-        .layer(DefaultBodyLimit::max(body_limit))
+        // Commit raises its own limit to the envelope maximum.
+        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
+        .layer(RequestBodyTimeoutLayer::new(BODY_IDLE_TIMEOUT))
         .layer(
             CompressionLayer::new()
                 .br(true)
                 .deflate(true)
                 .gzip(true)
                 .zstd(true)
-                .compress_when(DefaultPredicate::new().and(compressible)),
+                .compress_when(compression_predicate()),
         )
         .layer(middleware::from_fn(normalize_api_errors))
         .layer(middleware::from_fn_with_state(state.clone(), cors::cors))
         .layer(middleware::from_fn(csp::security_headers))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(listen_addr)
+    let listener = TcpListener::bind(listen_addr)
         .await
         .map_err(|error| format!("could not bind listener: {error}"))?;
     println!(
@@ -123,13 +151,93 @@ async fn run() -> Result<(), String> {
             .local_addr()
             .map_err(|error| format!("could not inspect listener: {error}"))?
     );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+    serve(listener, app).await;
+    Ok(())
+}
+
+/// Serves HTTP/1.1 the way `axum::serve` does, plus what it cannot be told
+/// to do: run hyper's timers, so a client that is slow to send headers or
+/// sits idle cannot hold a connection forever, and stop waiting for
+/// in-flight requests once the shutdown grace period is over.
+async fn serve(listener: TcpListener, app: Router) {
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+    let graceful = GracefulShutdown::new();
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        let (stream, remote) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(connection) => connection,
+                // A connection that failed on its own needs no pause; anything
+                // else, such as running out of file descriptors, gets one.
+                Err(error) => {
+                    if !is_connection_error(&error) {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        // Responses are written whole; Nagle's algorithm would only delay them.
+        let _ = stream.set_nodelay(true);
+        let router = app.clone();
+        let service = hyper::service::service_fn(
+            move |mut request: hyper::Request<hyper::body::Incoming>| {
+                request.extensions_mut().insert(ConnectInfo(remote));
+                router.clone().call(request)
+            },
+        );
+        let connection = graceful.watch(http.serve_connection(TokioIo::new(stream), service));
+        tokio::spawn(async move {
+            // A client that goes away mid-request is not worth reporting.
+            let _ = connection.await;
+        });
+    }
+    drop(listener);
+    let _ = timeout(SHUTDOWN_GRACE, graceful.shutdown()).await;
+}
+
+fn is_connection_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .map_err(|error| format!("HTTP server failed: {error}"))
+}
+
+/// The budget is compared with an estimate of the memory notes take.
+/// Counters, reservations, and allocator slack need room besides, or
+/// Valkey's noeviction limit refuses writes before the brownout begins.
+async fn warn_on_memory_headroom(config: &Config, store: &Store) {
+    let budget = config.storage_budget_bytes;
+    if budget == 0 {
+        return;
+    }
+    match store.max_memory().await {
+        Some(0) => eprintln!(
+            "warning: Valkey has no maxmemory limit; set one, with maxmemory-policy noeviction, so a full instance refuses writes instead of growing until the host runs out of memory"
+        ),
+        Some(limit) if budget > limit / 10 * 9 => eprintln!(
+            "warning: NYANBIN_STORAGE_BUDGET_BYTES ({budget}) is over 90% of Valkey maxmemory ({limit}); keep it near 80% so counters and reservations still fit"
+        ),
+        _ => {}
+    }
+}
+
+/// tower-http's default predicate with a higher floor: a response under
+/// 1 KiB gains little from compression. Fonts are left alone, since WOFF and
+/// WOFF2 are compressed already, and so is anything marked `Uncompressed`.
+fn compression_predicate() -> impl Predicate {
+    SizeAbove::new(1024)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
+        .and(NotForContentType::const_new("font/woff"))
+        .and(compressible)
 }
 
 /// Response marker: the compression layer passes such a response through.
@@ -197,6 +305,7 @@ async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Bod
 /// client-side routes (`/note/{id}`) hydrate instead of surfacing a 404.
 async fn resolve_frontend(root: &Path, request: Request<Body>) -> Response {
     let method = request.method().clone();
+    let headers = request.headers().clone();
     let path = request.uri().path().trim_end_matches('/').to_owned();
     if let Some(exact) = try_static(root, request).await {
         return exact;
@@ -210,41 +319,46 @@ async fn resolve_frontend(root: &Path, request: Request<Body>) -> Response {
     if !path.is_empty() && !last_segment.is_empty() && !last_segment.contains('.') {
         // Delegate to ServeDir again so its path sanitization applies.
         if let Ok(uri) = Uri::try_from(format!("{path}.html")) {
-            let rewritten = Request::builder()
-                .method(method.clone())
-                .uri(uri)
-                .body(Body::empty())
-                .expect("static request rebuild cannot fail");
-            if let Some(page) = try_static(root, rewritten).await {
+            if let Some(page) = try_static(root, request_for(&method, &headers, uri)).await {
                 return page;
             }
         }
     }
-    let shell = Request::builder()
-        .method(method)
-        .uri("/index.html")
-        .body(Body::empty())
-        .expect("static request rebuild cannot fail");
+    let shell = request_for(&method, &headers, Uri::from_static("/index.html"));
     try_static(root, shell)
         .await
         .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
+/// The same request for another file. Its headers carry over, so pages and
+/// the shell are served precompressed and revalidate to 304 like any file.
+fn request_for(method: &Method, headers: &HeaderMap, uri: Uri) -> Request<Body> {
+    let mut request = Request::new(Body::empty());
+    *request.method_mut() = method.clone();
+    *request.uri_mut() = uri;
+    *request.headers_mut() = headers.clone();
+    request
+}
+
 /// Runs one request through `ServeDir`, returning `None` on 404 so callers
 /// can chain fallbacks. Filesystem failures surface as 500 rather than
-/// falling through to a misleading page.
+/// falling through to a misleading page. The build writes `.br` and `.gz`
+/// next to each compressible file, served when the client accepts them, so
+/// nothing is compressed per request.
 async fn try_static(root: &Path, request: Request<Body>) -> Option<Response> {
-    let response = match ServeDir::new(root).try_call(request).await {
+    let mut files = ServeDir::new(root).precompressed_br().precompressed_gzip();
+    let response = match files.try_call(request).await {
         Ok(response) => response.map(Body::new),
         Err(_) => return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     };
     (response.status() != StatusCode::NOT_FOUND).then_some(response)
 }
 
-/// Periodically reconciles the storage ledger with the stored notes. Expired
-/// notes are already released on every commit; this pass repairs a meter
-/// that drifted and enters notes stored before the ledger existed. Skipped
-/// when the budget is disabled.
+/// Keeps the storage ledger in step with the stored notes. Expired notes are
+/// already released on every commit. The first pass, at startup, is the full
+/// one: it enters notes the ledger is missing and re-measures the rest, and
+/// it repeats until it succeeds once. After that each pass only repairs a
+/// meter that drifted. Skipped when the budget is disabled.
 fn spawn_meter_resync(state: Arc<AppState>) {
     if state.config.storage_budget_bytes == 0 {
         return;
@@ -253,12 +367,17 @@ fn spawn_meter_resync(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The first tick fires immediately: correct the meter on startup.
+        let mut measured = false;
         loop {
+            // The first tick fires immediately.
             ticker.tick().await;
             // Errors are tolerated; the next tick retries. Never log details.
-            let _ =
-                tokio::time::timeout(Duration::from_secs(300), state.store.resync_meter()).await;
+            if measured {
+                let _ = timeout(MAINTENANCE_TIMEOUT, state.store.recount_meter()).await;
+            } else {
+                let pass = timeout(MAINTENANCE_TIMEOUT, state.store.resync_meter()).await;
+                measured = matches!(pass, Ok(Ok(_)));
+            }
         }
     });
 }
@@ -286,12 +405,19 @@ async fn normalize_api_errors(request: Request<Body>, next: Next) -> Response {
         return response;
     }
     match response.status() {
-        StatusCode::METHOD_NOT_ALLOWED => ApiError::new(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "method_not_allowed",
-            "Method not allowed",
-        )
-        .into_response(),
+        StatusCode::METHOD_NOT_ALLOWED => {
+            let mut normalized = ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "Method not allowed",
+            )
+            .into_response();
+            // RFC 9110 requires the methods the route does allow.
+            if let Some(allow) = response.headers().get(ALLOW) {
+                normalized.headers_mut().insert(ALLOW, allow.clone());
+            }
+            normalized
+        }
         StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",

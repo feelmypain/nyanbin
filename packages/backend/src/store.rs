@@ -5,7 +5,10 @@ use redis::{
 use std::{future::Future, sync::LazyLock, time::Duration};
 use tokio::time::timeout;
 
-use crate::note::{Lifecycle, StoredInfo};
+use crate::{
+    config::OpLimit,
+    note::{Lifecycle, StoredInfo},
+};
 
 const RESERVE_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) ~= 0 or redis.call('EXISTS', KEYS[2]) ~= 0 then
@@ -61,8 +64,11 @@ end
 
 // KEYS: 1 reservation, 2 note, 3 writes_small_only switch, then the ledger
 // ARGV: 1 expires_at, 2 max_reads, 3 delete_hash, 4 envelope, 5 password,
-//       6 size, 7 budget, 8 soft, 9 hard, 10 prefix, 11 small, 12 bucket
-//       quota, 13 client bucket, 14 note id
+//       6 envelope bytes, 7 budget, 8 soft, 9 hard, 10 prefix, 11 small,
+//       12 bucket quota, 13 client bucket, 14 note id, 15 stored bytes
+// The budget and the ledger count stored bytes (`stored_footprint`); the
+// small-note threshold and the hourly quota count decoded envelope bytes,
+// the unit clients see in `maxEnvelopeBytes`.
 const COMMIT_SCRIPT: &str = r#"
 local now = redis.call('TIME')
 local minute = math.floor(tonumber(now[1]) / 60)
@@ -80,8 +86,13 @@ if tonumber(ARGV[1]) <= now_ms then
   redis.call('DEL', KEYS[1])
   return {'missing'}
 end
-reap(now_ms)
-local size = tonumber(ARGV[6])
+-- Release what has expired before measuring. A mass expiry larger than one
+-- batch drains over up to ten batches here; later commits and the periodic
+-- pass release whatever is left.
+for _ = 1, 10 do
+  if not reap(now_ms) then break end
+end
+local size, stored = tonumber(ARGV[6]), tonumber(ARGV[15])
 local small = tonumber(ARGV[11])
 if redis.call('GET', KEYS[3]) == '1' and size > small then
   bump('commit_pressure')
@@ -90,7 +101,7 @@ end
 local budget = tonumber(ARGV[7])
 if budget > 0 then
   local meter = tonumber(redis.call('GET', meter_key)) or 0
-  if meter >= tonumber(ARGV[9]) or meter + size > budget then
+  if meter >= tonumber(ARGV[9]) or meter + stored > budget then
     bump('commit_pressure')
     return {'pressure'}
   end
@@ -113,7 +124,7 @@ end
 redis.call('HSET', KEYS[2], 'protocol', '1', 'envelope', ARGV[4], 'expires_at', ARGV[1], 'max_reads', ARGV[2], 'remaining_reads', ARGV[2], 'delete_hash', ARGV[3], 'password_protected', ARGV[5])
 redis.call('PEXPIREAT', KEYS[2], ARGV[1])
 redis.call('DEL', KEYS[1])
-hold(ARGV[14], ARGV[1], ARGV[6])
+hold(ARGV[14], ARGV[1], stored)
 if bucket_key ~= '' then
   redis.call('INCRBY', bucket_key, size)
   redis.call('EXPIRE', bucket_key, 7200)
@@ -206,7 +217,12 @@ local function miss()
   local misses = bump('short_resolve_miss')
   local hits = tonumber(redis.call('GET', ARGV[1] .. 'ctr:short_resolve_hit:' .. minute)) or 0
   if misses >= 30 and misses > 4 * hits then
-    redis.call('SET', ARGV[1] .. 'switch:resolve_hardened', '1', 'EX', 600)
+    -- A value without an expiry was set by an operator (`nyanbin-admin
+    -- switch`); the automatic ten minutes must not replace that hold.
+    local switch = ARGV[1] .. 'switch:resolve_hardened'
+    if redis.call('TTL', switch) ~= -1 then
+      redis.call('SET', switch, '1', 'EX', 600)
+    end
   end
 end
 local id = redis.call('GET', KEYS[1])
@@ -223,7 +239,8 @@ return {'ok', id}
 // KEYS: 1 address counter, 2 global counter, 3 block key, 4 disable switch,
 //       5 hardened switch
 // ARGV: 1 window, 2 address limit, 3 global limit, 4 prefix, 5 op name,
-//       6 hardened global (0 = none), 7 client bucket
+//       6 hardened global (0 = none), 7 client bucket, 8 hardened address
+//       limit
 // Returns {1, 0} allowed; {0, retry_seconds} limited; {-2, 0} disabled.
 // A switch is on only when its value is '1', as `switch_on` reads it.
 const RATE_LIMIT_SCRIPT: &str = r#"
@@ -256,15 +273,15 @@ local function limited(counter_key, record_bucket)
   return {0, ttl}
 end
 if redis.call('EXISTS', KEYS[3]) ~= 0 then return limited(KEYS[3], true) end
-local global_limit = tonumber(ARGV[3])
+local address_limit, global_limit = tonumber(ARGV[2]), tonumber(ARGV[3])
 if tonumber(ARGV[6]) > 0 and redis.call('GET', KEYS[5]) == '1' then
-  global_limit = tonumber(ARGV[6])
+  address_limit, global_limit = tonumber(ARGV[8]), tonumber(ARGV[6])
 end
 local global_count = tonumber(redis.call('GET', KEYS[2])) or 0
 if global_count >= global_limit then return limited(KEYS[2], false) end
 local address_count = redis.call('INCR', KEYS[1])
 if address_count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-if address_count > tonumber(ARGV[2]) then return limited(KEYS[1], true) end
+if address_count > address_limit then return limited(KEYS[1], true) end
 global_count = redis.call('INCR', KEYS[2])
 if global_count == 1 then redis.call('EXPIRE', KEYS[2], ARGV[1]) end
 return {1, 0}
@@ -300,19 +317,55 @@ redis.call('SET', meter_key, total)
 return {total, redis.call('ZCARD', expiry_key)}
 "#;
 
-// KEYS: note keys, then the ledger; ARGV: the ids of those notes, in order.
-// Enters notes the ledger does not hold yet, which is every note stored
-// before the ledger existed. Returns {bytes, notes}.
+// KEYS: note keys, then the ledger; ARGV: an id and its stored bytes for
+// each of those notes, in order. Enters the notes the ledger does not hold
+// (stored before it existed, or after its keys were lost) and corrects the
+// size of those it holds under another measure, such as the decoded bytes
+// that earlier releases recorded. A note deleted since it was measured is
+// skipped. Returns {bytes, notes}.
 const ADOPT_SCRIPT: &str = r#"
-for index, id in ipairs(ARGV) do
-  if redis.call('HEXISTS', sizes_key, id) == 0 then
-    local expires_at = tonumber(redis.call('HGET', KEYS[index], 'expires_at'))
-    local length = redis.call('HSTRLEN', KEYS[index], 'envelope')
-    if expires_at and length > 0 then hold(id, expires_at, math.floor(length * 3 / 4)) end
+for index = 1, #KEYS - 3 do
+  local note_key, id, size = KEYS[index], ARGV[index * 2 - 1], tonumber(ARGV[index * 2])
+  local expires_at = tonumber(redis.call('HGET', note_key, 'expires_at'))
+  if expires_at then
+    local held = tonumber(redis.call('HGET', sizes_key, id))
+    if not held then
+      hold(id, expires_at, size)
+    elseif held ~= size then
+      redis.call('HSET', sizes_key, id, size)
+      redis.call('INCRBY', meter_key, size - held)
+    end
   end
 end
 return {tonumber(redis.call('GET', meter_key)) or 0, redis.call('ZCARD', expiry_key)}
 "#;
+
+/// Fixed bytes a stored note costs besides its envelope: the note hash's
+/// other fields and their table entries, the key and its expiry, and the
+/// note's two ledger entries. Measured at about 460 bytes for the hash on
+/// Valkey 8.1, plus the rest, rounded up.
+const NOTE_OVERHEAD_BYTES: u64 = 1024;
+
+/// Estimated bytes a note occupies in Valkey: its envelope as stored
+/// (base64url text, about 4/3 of the decoded size), rounded up to the
+/// allocator's size class, plus the fixed per-note cost. The storage budget
+/// and the ledger count this, so the budget tracks memory rather than the
+/// decoded size, which undercounts by half for typical notes.
+pub fn stored_footprint(envelope_chars: u64) -> u64 {
+    // String header and terminator, rounded up.
+    allocation_size(envelope_chars + 16) + NOTE_OVERHEAD_BYTES
+}
+
+/// jemalloc's size classes: multiples of 16 up to 128, then four classes
+/// per doubling, so a large string can take up to a quarter more than its
+/// length.
+fn allocation_size(bytes: u64) -> u64 {
+    let mut step: u64 = 16;
+    while step * 8 < bytes {
+        step *= 2;
+    }
+    bytes.div_ceil(step) * step
+}
 
 fn ledger_script(body: &str) -> Script {
     Script::new(&[LEDGER_LUA, body].concat())
@@ -345,6 +398,20 @@ pub struct Store {
     prefix: String,
     timeout: Duration,
 }
+
+/// A Valkey command failed, timed out, or answered in an unexpected shape.
+/// The cause is dropped on purpose: callers map this to their own error, and
+/// nothing about a request can reach a log or a response through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreError;
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Valkey command failed")
+    }
+}
+
+impl std::error::Error for StoreError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReserveResult {
@@ -399,11 +466,13 @@ pub struct Switches {
     pub resolve_hardened: bool,
 }
 
-/// Inputs for commit-time storage accounting; all byte values are decoded
-/// envelope sizes.
+/// Inputs for commit-time storage accounting. The budget thresholds count
+/// stored bytes, like `stored_bytes`; the small-note threshold and the
+/// hourly quota count decoded envelope bytes, like `envelope_bytes`.
 #[derive(Debug, Clone)]
 pub struct CommitQuota {
     pub envelope_bytes: u64,
+    pub stored_bytes: u64,
     pub budget_bytes: u64,
     pub soft_bytes: u64,
     pub hard_bytes: u64,
@@ -413,23 +482,33 @@ pub struct CommitQuota {
     pub client_bucket: String,
 }
 
-/// One rate-limit check; `disable_switch`/`hardened_global` are None for
-/// operations without a kill switch or tripwire ceiling.
+/// One rate-limit check. `disable_switch` is None for operations without a
+/// kill switch; `hardened` holds the limits that replace `limit` while the
+/// `resolve_hardened` tripwire is armed, for operations it guards.
 #[derive(Debug, Clone, Copy)]
 pub struct RateCheck<'a> {
     pub operation: &'a str,
     pub bucket: &'a str,
     pub window: Duration,
-    pub address_limit: u32,
-    pub global_limit: u32,
+    pub limit: OpLimit,
     pub disable_switch: Option<&'a str>,
-    pub hardened_global: Option<u32>,
+    pub hardened: Option<OpLimit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeterSnapshot {
     pub bytes: u64,
     pub notes: u64,
+}
+
+impl MeterSnapshot {
+    /// From a ledger script's `{meter, notes}` reply.
+    fn from_reply((bytes, notes): (i64, u64)) -> Self {
+        Self {
+            bytes: bytes.max(0) as u64,
+            notes,
+        }
+    }
 }
 
 impl Store {
@@ -484,19 +563,26 @@ impl Store {
         format!("{}block:{bucket}", self.prefix)
     }
 
-    async fn timed<T>(&self, future: impl Future<Output = redis::RedisResult<T>>) -> Result<T, ()> {
+    async fn timed<T>(
+        &self,
+        future: impl Future<Output = redis::RedisResult<T>>,
+    ) -> Result<T, StoreError> {
         timeout(self.timeout, future)
             .await
-            .map_err(|_| ())?
-            .map_err(|_| ())
+            .map_err(|_| StoreError)?
+            .map_err(|_| StoreError)
     }
 
-    pub async fn ping(&self) -> Result<(), ()> {
+    pub async fn ping(&self) -> Result<(), StoreError> {
         let mut connection = self.manager.clone();
         let response: String = self
             .timed(redis::cmd("PING").query_async(&mut connection))
             .await?;
-        if response == "PONG" { Ok(()) } else { Err(()) }
+        if response == "PONG" {
+            Ok(())
+        } else {
+            Err(StoreError)
+        }
     }
 
     pub async fn reserve(
@@ -506,7 +592,7 @@ impl Store {
         max_reads: Option<u32>,
         delete_hash: &str,
         ttl: Duration,
-    ) -> Result<ReserveResult, ()> {
+    ) -> Result<ReserveResult, StoreError> {
         let mut connection = self.manager.clone();
         let max_reads = max_reads.map(|v| v.to_string()).unwrap_or_default();
         let result: Vec<String> = self
@@ -523,10 +609,10 @@ impl Store {
             .await?;
         match result.first().map(String::as_str) {
             Some("ok") if result.len() == 2 => Ok(ReserveResult::Created {
-                expires_at: result[1].parse().map_err(|_| ())?,
+                expires_at: result[1].parse().map_err(|_| StoreError)?,
             }),
             Some("collision") if result.len() == 1 => Ok(ReserveResult::Collision),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
@@ -538,7 +624,7 @@ impl Store {
         envelope: &str,
         password_protected: bool,
         quota: &CommitQuota,
-    ) -> Result<CommitResult, ()> {
+    ) -> Result<CommitResult, StoreError> {
         let mut connection = self.manager.clone();
         let max_reads = lifecycle
             .max_reads
@@ -565,6 +651,7 @@ impl Store {
                     .arg(quota.bucket_quota)
                     .arg(&quota.client_bucket)
                     .arg(id)
+                    .arg(quota.stored_bytes)
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -575,13 +662,13 @@ impl Store {
             Some("collision") => Ok(CommitResult::Collision),
             Some("pressure") => Ok(CommitResult::Pressure),
             Some("bucket") if result.len() == 2 => Ok(CommitResult::QuotaExceeded {
-                retry_after: result[1].parse().map_err(|_| ())?,
+                retry_after: result[1].parse().map_err(|_| StoreError)?,
             }),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn info(&self, id: &str) -> Result<Option<StoredInfo>, ()> {
+    pub async fn info(&self, id: &str) -> Result<Option<StoredInfo>, StoreError> {
         let mut connection = self.manager.clone();
         let values: Vec<String> = self
             .timed(INFO.key(self.note_key(id)).invoke_async(&mut connection))
@@ -589,7 +676,7 @@ impl Store {
         match values.first().map(String::as_str) {
             Some("missing") => Ok(None),
             Some("ok") if values.len() == 5 => {
-                let expires_at = values[1].parse().map_err(|_| ())?;
+                let expires_at = values[1].parse().map_err(|_| StoreError)?;
                 let max_reads = optional_u32(&values[2])?;
                 let remaining_reads = optional_u32(&values[3])?;
                 let password_protected = values[4] == "1";
@@ -600,11 +687,11 @@ impl Store {
                     password_protected,
                 }))
             }
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn reveal(&self, id: &str) -> Result<Option<String>, ()> {
+    pub async fn reveal(&self, id: &str) -> Result<Option<String>, StoreError> {
         let mut connection = self.manager.clone();
         let mut values: Vec<String> = self
             .timed(
@@ -619,11 +706,11 @@ impl Store {
         match values.first().map(String::as_str) {
             Some("missing") => Ok(None),
             Some("ok") if values.len() == 2 => Ok(values.pop()),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn delete(&self, id: &str, candidate_hash: &str) -> Result<DeleteResult, ()> {
+    pub async fn delete(&self, id: &str, candidate_hash: &str) -> Result<DeleteResult, StoreError> {
         let mut connection = self.manager.clone();
         let result: String = self
             .timed(
@@ -640,7 +727,7 @@ impl Store {
             "deleted" => Ok(DeleteResult::Deleted),
             "missing" => Ok(DeleteResult::Missing),
             "invalid" => Ok(DeleteResult::Invalid),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
@@ -649,7 +736,7 @@ impl Store {
         id: &str,
         candidate_hash: &str,
         code: &str,
-    ) -> Result<ShortCreateResult, ()> {
+    ) -> Result<ShortCreateResult, StoreError> {
         let mut connection = self.manager.clone();
         let mut result: Vec<String> = self
             .timed(
@@ -671,11 +758,11 @@ impl Store {
             Some("missing") if result.len() == 1 => Ok(ShortCreateResult::Missing),
             Some("invalid") if result.len() == 1 => Ok(ShortCreateResult::Invalid),
             Some("unprotected") if result.len() == 1 => Ok(ShortCreateResult::Unprotected),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn resolve_short(&self, code: &str) -> Result<Option<String>, ()> {
+    pub async fn resolve_short(&self, code: &str) -> Result<Option<String>, StoreError> {
         let mut connection = self.manager.clone();
         let mut values: Vec<String> = self
             .timed(
@@ -688,11 +775,11 @@ impl Store {
         match values.first().map(String::as_str) {
             Some("missing") if values.len() == 1 => Ok(None),
             Some("ok") if values.len() == 2 => Ok(values.pop()),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn rate_limit(&self, check: RateCheck<'_>) -> Result<RateDecision, ()> {
+    pub async fn rate_limit(&self, check: RateCheck<'_>) -> Result<RateDecision, StoreError> {
         let mut connection = self.manager.clone();
         // A switch name that is never set, for operations without one.
         let disable_key = self.switch_key(check.disable_switch.unwrap_or("none"));
@@ -708,12 +795,13 @@ impl Store {
                     .key(disable_key)
                     .key(self.switch_key("resolve_hardened"))
                     .arg(check.window.as_secs())
-                    .arg(check.address_limit)
-                    .arg(check.global_limit)
+                    .arg(check.limit.address)
+                    .arg(check.limit.global)
                     .arg(&self.prefix)
                     .arg(check.operation)
-                    .arg(check.hardened_global.unwrap_or(0))
+                    .arg(check.hardened.map_or(0, |limit| limit.global))
                     .arg(check.bucket)
+                    .arg(check.hardened.map_or(0, |limit| limit.address))
                     .invoke_async(&mut connection),
             )
             .await?;
@@ -723,11 +811,11 @@ impl Store {
                 retry_after: u64::try_from(*retry).unwrap_or(1).max(1),
             }),
             [-2, _] => Ok(RateDecision::Disabled),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn switches(&self) -> Result<Switches, ()> {
+    pub async fn switches(&self) -> Result<Switches, StoreError> {
         let mut connection = self.manager.clone();
         let values: Vec<Option<String>> = self
             .timed(
@@ -746,13 +834,13 @@ impl Store {
                 writes_small_only: switch_on(small),
                 resolve_hardened: switch_on(hardened),
             }),
-            _ => Err(()),
+            _ => Err(StoreError),
         }
     }
 
-    pub async fn set_switch(&self, name: &str, enabled: bool) -> Result<(), ()> {
+    pub async fn set_switch(&self, name: &str, enabled: bool) -> Result<(), StoreError> {
         if !SWITCH_NAMES.contains(&name) {
-            return Err(());
+            return Err(StoreError);
         }
         let mut connection = self.manager.clone();
         if enabled {
@@ -776,7 +864,7 @@ impl Store {
         Ok(())
     }
 
-    pub async fn block_bucket(&self, bucket: &str, ttl: Duration) -> Result<(), ()> {
+    pub async fn block_bucket(&self, bucket: &str, ttl: Duration) -> Result<(), StoreError> {
         let mut connection = self.manager.clone();
         let _: String = self
             .timed(
@@ -791,7 +879,7 @@ impl Store {
         Ok(())
     }
 
-    pub async fn unblock_bucket(&self, bucket: &str) -> Result<bool, ()> {
+    pub async fn unblock_bucket(&self, bucket: &str) -> Result<bool, StoreError> {
         let mut connection = self.manager.clone();
         let removed: i64 = self
             .timed(
@@ -803,7 +891,7 @@ impl Store {
         Ok(removed == 1)
     }
 
-    pub async fn blocked_bucket_count(&self) -> Result<u64, ()> {
+    pub async fn blocked_bucket_count(&self) -> Result<u64, StoreError> {
         Ok(self
             .scan_keys(&format!("{}block:*", self.prefix))
             .await?
@@ -811,7 +899,7 @@ impl Store {
     }
 
     /// Stored bytes held right now, after releasing whatever has expired.
-    pub async fn meter_bytes(&self) -> Result<u64, ()> {
+    pub async fn meter_bytes(&self) -> Result<u64, StoreError> {
         let mut connection = self.manager.clone();
         loop {
             let (more, bytes): (i64, i64) = self
@@ -823,41 +911,84 @@ impl Store {
         }
     }
 
-    /// Reconciles the ledger with the notes that are actually stored:
-    /// releases what has expired, re-sums the meter from the ledger, then
-    /// enters the notes the ledger does not hold (those stored before it
-    /// existed). Each step is one atomic script, so a commit, reveal, or
-    /// delete that runs in between is never overwritten.
-    pub async fn resync_meter(&self) -> Result<MeterSnapshot, ()> {
+    /// The periodic repair: releases what has expired, then re-sums the
+    /// meter from the ledger, which corrects a meter that drifted. Each step
+    /// is one atomic script, so a commit, reveal, or delete that runs in
+    /// between is never overwritten.
+    pub async fn recount_meter(&self) -> Result<MeterSnapshot, StoreError> {
         self.meter_bytes().await?;
         let mut connection = self.manager.clone();
-        let ledger = self.ledger_keys();
-        let mut snapshot: (i64, u64) = self
-            .timed(RECOUNT.key(&ledger).invoke_async(&mut connection))
+        let reply = self
+            .timed(
+                RECOUNT
+                    .key(&self.ledger_keys())
+                    .invoke_async(&mut connection),
+            )
             .await?;
+        Ok(MeterSnapshot::from_reply(reply))
+    }
+
+    /// Full reconciliation, run at startup and by `nyanbin-admin resync`: a
+    /// recount, then a pass over every stored note that enters the notes
+    /// the ledger does not hold and re-measures the rest with
+    /// `stored_footprint`. The pass scans the whole keyspace, so the
+    /// periodic repair leaves it out.
+    pub async fn resync_meter(&self) -> Result<MeterSnapshot, StoreError> {
+        let mut snapshot = self.recount_meter().await?;
+        let mut connection = self.manager.clone();
+        let ledger = self.ledger_keys();
         let note_prefix = self.note_key("");
         let keys = self.scan_keys(&format!("{note_prefix}*")).await?;
         for page in keys.chunks(200) {
-            let ids: Vec<&str> = page.iter().map(|key| &key[note_prefix.len()..]).collect();
-            snapshot = self
+            let mut measure = redis::pipe();
+            for key in page {
+                measure.cmd("HSTRLEN").arg(key).arg("envelope");
+            }
+            let lengths: Vec<u64> = self.timed(measure.query_async(&mut connection)).await?;
+            let mut note_keys = Vec::with_capacity(page.len());
+            let mut sizes = Vec::with_capacity(page.len() * 2);
+            // A length of zero is a note deleted since the scan.
+            for (key, length) in page.iter().zip(lengths).filter(|(_, length)| *length > 0) {
+                note_keys.push(key.as_str());
+                sizes.push(key[note_prefix.len()..].to_string());
+                sizes.push(stored_footprint(length).to_string());
+            }
+            if note_keys.is_empty() {
+                continue;
+            }
+            let reply = self
                 .timed(
                     ADOPT
-                        .key(page)
+                        .key(note_keys)
                         .key(&ledger)
-                        .arg(ids)
+                        .arg(sizes)
                         .invoke_async(&mut connection),
                 )
                 .await?;
+            snapshot = MeterSnapshot::from_reply(reply);
         }
-        Ok(MeterSnapshot {
-            bytes: snapshot.0.max(0) as u64,
-            notes: snapshot.1,
-        })
+        Ok(snapshot)
+    }
+
+    /// Valkey's `maxmemory` (0 when unlimited), or None when it cannot be
+    /// read, as on managed services that disable `CONFIG`.
+    pub async fn max_memory(&self) -> Option<u64> {
+        let mut connection = self.manager.clone();
+        let reply: Vec<String> = self
+            .timed(
+                redis::cmd("CONFIG")
+                    .arg("GET")
+                    .arg("maxmemory")
+                    .query_async(&mut connection),
+            )
+            .await
+            .ok()?;
+        reply.get(1)?.parse().ok()
     }
 
     /// Operator revocation: deletes a note (and its short code) without a
     /// delete token. Returns true when the note existed.
-    pub async fn revoke(&self, id: &str) -> Result<bool, ()> {
+    pub async fn revoke(&self, id: &str) -> Result<bool, StoreError> {
         let mut connection = self.manager.clone();
         let removed: i64 = self
             .timed(
@@ -878,7 +1009,7 @@ impl Store {
         &self,
         operation: &str,
         minutes: u64,
-    ) -> Result<Vec<(u64, u64)>, ()> {
+    ) -> Result<Vec<(u64, u64)>, StoreError> {
         let mut connection = self.manager.clone();
         let now: (u64, u64) = self
             .timed(redis::cmd("TIME").query_async(&mut connection))
@@ -902,7 +1033,7 @@ impl Store {
         &self,
         operation: &str,
         limit: usize,
-    ) -> Result<Vec<(String, u64)>, ()> {
+    ) -> Result<Vec<(String, u64)>, StoreError> {
         let mut connection = self.manager.clone();
         let now: (u64, u64) = self
             .timed(redis::cmd("TIME").query_async(&mut connection))
@@ -933,7 +1064,7 @@ impl Store {
         Ok(merged)
     }
 
-    async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, ()> {
+    async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, StoreError> {
         let mut connection = self.manager.clone();
         let mut cursor: u64 = 0;
         let mut output = Vec::new();
@@ -962,11 +1093,11 @@ fn switch_on(value: &Option<String>) -> bool {
     value.as_deref() == Some("1")
 }
 
-fn optional_u32(value: &str) -> Result<Option<u32>, ()> {
+fn optional_u32(value: &str) -> Result<Option<u32>, StoreError> {
     if value.is_empty() {
         Ok(None)
     } else {
-        value.parse().map(Some).map_err(|_| ())
+        value.parse().map(Some).map_err(|_| StoreError)
     }
 }
 
@@ -998,6 +1129,11 @@ mod tests {
     fn short_resolve_tripwire_arms_on_miss_surge_only() {
         assert!(SHORT_RESOLVE_SCRIPT.contains("misses >= 30 and misses > 4 * hits"));
         assert!(SHORT_RESOLVE_SCRIPT.contains("'EX', 600"));
+        // An operator's hold has no expiry and is never replaced.
+        let guard = SHORT_RESOLVE_SCRIPT
+            .find("redis.call('TTL', switch) ~= -1")
+            .unwrap();
+        assert!(guard < SHORT_RESOLVE_SCRIPT.find("'EX', 600").unwrap());
         // Counters carry only the minute stamp, never an identifier.
         assert!(SHORT_RESOLVE_SCRIPT.contains("bump('short_resolve_miss')"));
         assert!(SHORT_RESOLVE_SCRIPT.contains("ctr:short_resolve_hit"));
@@ -1014,6 +1150,51 @@ mod tests {
             .find("redis.call('INCR', KEYS[1])")
             .unwrap();
         assert!(block < incr);
+        // The tripwire cuts the per-client cap along with the global one.
+        assert!(
+            RATE_LIMIT_SCRIPT
+                .contains("address_limit, global_limit = tonumber(ARGV[8]), tonumber(ARGV[6])")
+        );
+    }
+    #[test]
+    fn commit_script_releases_expired_notes_before_measuring() {
+        let reap = COMMIT_SCRIPT
+            .find("if not reap(now_ms) then break end")
+            .unwrap();
+        let budget = COMMIT_SCRIPT.find("meter + stored > budget").unwrap();
+        assert!(reap < budget);
+        assert!(COMMIT_SCRIPT.contains("hold(ARGV[14], ARGV[1], stored)"));
+        assert!(COMMIT_SCRIPT.contains("used + size > quota"));
+    }
+    #[test]
+    fn stored_footprint_covers_measured_valkey_memory() {
+        // MEMORY USAGE of real note hashes on Valkey 8.1 (jemalloc 5.3), by
+        // envelope length. The estimate must cover each one; what it adds on
+        // top is the share for the ledger entries and the key's expiry.
+        for (envelope_chars, measured) in [
+            (531, 1_096),
+            (2_570, 3_528),
+            (45_492, 49_608),
+            (173_768, 197_064),
+        ] {
+            let estimate = stored_footprint(envelope_chars);
+            assert!(estimate >= measured, "{envelope_chars}: {estimate}");
+            assert!(
+                estimate - measured < NOTE_OVERHEAD_BYTES,
+                "{envelope_chars}"
+            );
+        }
+    }
+    #[test]
+    fn allocation_size_follows_jemalloc_size_classes() {
+        assert_eq!(allocation_size(1), 16);
+        assert_eq!(allocation_size(128), 128);
+        assert_eq!(allocation_size(129), 160);
+        assert_eq!(allocation_size(640), 640);
+        assert_eq!(allocation_size(641), 768);
+        assert_eq!(allocation_size(1_025), 1_280);
+        assert_eq!(allocation_size(1 << 20), 1 << 20);
+        assert_eq!(allocation_size((1 << 20) + 1), (1 << 20) + (1 << 18));
     }
     #[test]
     fn switch_values_require_exact_flag() {

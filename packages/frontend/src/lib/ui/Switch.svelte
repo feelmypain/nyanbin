@@ -18,7 +18,9 @@
 	input:checked + .track { border-color: var(--accent-700); background: var(--accent-600); }
 	input:checked + .track span { background: var(--on-primary); transform: translateY(-50%) translateX(1.5rem); }
 	:global([dir='rtl']) input:checked + .track span { transform: translateY(-50%) translateX(-1.5rem); }
-	input:focus-visible + .track { box-shadow: var(--focus-ring); }
+	input:focus-visible + .track { outline: 2px solid transparent; outline-offset: 2px; box-shadow: var(--focus-ring); }
+	/* Forced colors would paint the track and knob in the same Canvas color: draw them in system colors. */
+	@media (forced-colors: active) { .track { forced-color-adjust: none; border-color: CanvasText; background: Canvas; } .track span { background: CanvasText; } label:hover .track { border-color: Highlight; } input:checked + .track { border-color: Highlight; background: Highlight; } input:checked + .track span { background: HighlightText; } input:focus-visible + .track { outline-color: Highlight; box-shadow: none; } }
 	.copy { display: block; }
 	.copy strong, .copy small { display: block; }
 	.copy small { color: var(--ink-muted); }

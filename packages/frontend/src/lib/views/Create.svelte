@@ -14,7 +14,7 @@
 	import TextArea from '$lib/ui/TextArea.svelte'
 	import { theme } from '$lib/ui/ThemeToggle.svelte'
 	import TextInput from '$lib/ui/TextInput.svelte'
-	import { encryptedEnvelopeBytes, envelopeFileBytes, safeFilename, serializedTextBytes } from '$lib/utils'
+	import { appendFiles, encryptedEnvelopeBytes, envelopeFileBytes, retryHint, safeFilename, serializedTextBytes } from '$lib/utils'
 
 	type Format = PrivatePayload['format']
 	const fallbackExpiry = 86_400
@@ -44,6 +44,7 @@
 	let formats = $derived<Format[]>($status.state === 'ready' ? $status.value.capabilities.formats : ['plain'])
 	let boxColor = $derived($theme === 'red' || $theme === 'green' || $theme === 'pink' ? $theme : 'blue')
 	let filesEnabled = $derived($status.state === 'ready' && $status.value.capabilities.files)
+	let acceptsFiles = $derived(filesEnabled && !busy && !result)
 	let passwordsEnabled = $derived($status.state === 'ready' && $status.value.capabilities.passwords)
 	let expiryChoices = $derived.by(() => {
 		const candidates = [60, 300, 1_800, 3_600, 21_600, 86_400, 604_800, expiresIn]
@@ -64,12 +65,40 @@
 		if (!$status.value.capabilities.passwords) { hasPassword = false; password = '' }
 	})
 
+	// Every pasted screenshot is called image.png, so later ones get numbered names.
+	function addFiles(incoming: File[]) { files = appendFiles(files, incoming) }
+
 	function addClipboardFiles(event: ClipboardEvent) {
 		if (!filesEnabled || busy) return
 		const clipboardFiles = Array.from(event.clipboardData?.files ?? [])
 		if (clipboardFiles.length === 0) return
 		event.preventDefault()
-		files = [...files, ...clipboardFiles]
+		addFiles(clipboardFiles)
+	}
+
+	// Files dropped anywhere on the page become attachments, not only on the drop zone, which
+	// takes its own drops first. When the composer cannot take them, the layout refuses the drop.
+	const carriesFiles = (event: DragEvent) => !event.defaultPrevented && acceptsFiles && (event.dataTransfer?.types.includes('Files') ?? false)
+	function dragFiles(event: DragEvent) {
+		if (!carriesFiles(event)) return
+		event.preventDefault()
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+	}
+	function dropFiles(event: DragEvent) {
+		if (!carriesFiles(event)) return
+		event.preventDefault()
+		addFiles(Array.from(event.dataTransfer?.files ?? []))
+	}
+
+	function failure(cause: unknown): string {
+		if (!(cause instanceof NyanbinError)) return $t('create.errors.failed')
+		if (cause.code === 'payload_too_large' || cause.status === 413) return $t('create.errors.too_large')
+		if (cause.code === 'NETWORK_ERROR') return $t('create.errors.network')
+		if (cause.status === 429) return $t('create.errors.rate_limited', { values: { retry: retryHint(cause.retryAfter) } })
+		if (cause.code === 'storage_pressure' || cause.status === 507) return $t('create.errors.storage_pressure')
+		if (cause.code === 'writes_disabled') return $t('create.errors.writes_disabled')
+		if (cause.status === 502 || cause.status === 503 || cause.status === 504) return $t('create.errors.unavailable')
+		return $t('create.errors.failed')
 	}
 
 	function createAnother() {
@@ -129,14 +158,13 @@
 			result = { id: reservation.id, url: buildNoteUrl(window.location.origin, reservation.id, secret), deleteToken: reservation.deleteToken, lifecycle: reservation.lifecycle, passwordProtected: hasPassword }
 			requestAnimationFrame(() => document.querySelector<HTMLElement>('#result-title')?.focus())
 		} catch (cause) {
-			if (cause instanceof NyanbinError && cause.code === 'payload_too_large') error = $t('create.errors.too_large')
-			else if (cause instanceof NyanbinError && cause.code === 'NETWORK_ERROR') error = $t('create.errors.network')
-			else error = $t('create.errors.failed')
+			error = failure(cause)
 		} finally {
 			phase = 'idle'
 		}
 	}
 </script>
+<svelte:document ondragover={dragFiles} ondrop={dropFiles}/>
 {#if result}<NoteResult {result} oncreateanother={createAnother}/>{:else}
 <section class="intro"><div><span class="eyebrow">{$t('create.eyebrow')}</span><h1>{$t('create.title', { values: { color: $t(`create.box_color.${boxColor}`) } })}</h1><p>{$t('create.intro')}</p></div><div class="cat-art" aria-hidden="true"><span class="tail"></span><span class="cat-head">⌁<b>•ᴗ•</b>⌁</span></div></section>
 {#if $status.state === 'error'}<div class="notice error status-error" role="alert"><p>{$t('create.errors.status')}</p><Button type="button" onclick={() => reloadStatus()}>{$t('common.retry')}</Button></div>{/if}
@@ -145,7 +173,7 @@
 	<fieldset disabled={busy || $status.state !== 'ready'}>
 		<div class="editor">
 			<div class="format-row"><fieldset class="formats"><legend>{$t('create.format')}</legend>{#each formats as option}<label><input data-testid={`format-${option}`} type="radio" bind:group={format} value={option}/> {$t(`formats.${option}`)}</label>{/each}</fieldset><button class="preview-toggle" type="button" aria-pressed={preview} onclick={() => (preview = !preview)}>{preview ? $t('create.edit') : $t('create.preview')}</button></div>
-			{#if preview}<div class="preview" data-testid="content-preview" aria-label={$t('create.preview')}>{#if text}{#if format === 'markdown'}<MarkdownView {text}/>{:else if format === 'source'}<SourceView {text}/>{:else}<pre>{text}</pre>{/if}{:else}<p class="empty-preview">{$t('create.preview_empty')}</p>{/if}</div>{:else}<TextArea id="note-text" data-testid="text-field" label={$t('create.text_label')} help={$t('create.text_help')} bind:value={text} placeholder={$t('create.placeholder')}/>{/if}
+			{#if preview}<div class="preview" data-testid="content-preview" aria-label={$t('create.preview')}>{#if text}{#if format === 'markdown'}<MarkdownView {text}/>{:else if format === 'source'}<SourceView {text}/>{:else}<pre dir="auto">{text}</pre>{/if}{:else}<p class="empty-preview">{$t('create.preview_empty')}</p>{/if}</div>{:else}<TextArea id="note-text" data-testid="text-field" dir="auto" label={$t('create.text_label')} help={$t('create.text_help')} bind:value={text} placeholder={$t('create.placeholder')}/>{/if}
 			{#if filesEnabled}<div class="attach"><FileUpload bind:files disabled={busy || $status.state !== 'ready'}/><PastedFilesPreview bind:files/></div>{/if}
 			<p class="local-note">🔒 <strong>{$t('create.local_title')}</strong> {$t('create.local_body')}</p>
 		</div>
@@ -156,8 +184,8 @@
 			{#if passwordsEnabled}<Switch id="password-toggle" data-testid="password-toggle" label={$t('create.password_toggle')} help={$t('create.password_help')} bind:value={hasPassword}/>{/if}
 			{#if passwordsEnabled && hasPassword}<TextInput id="password" data-testid="password" type="password" reveal autocomplete="new-password" label={$t('common.password')} bind:value={password}/>{/if}
 			<details><summary>{$t('create.how_title')}</summary><p>{$t('create.how_body')}</p></details>
-			<div class="summary"><span>{files.length} {$t('create.files_count')}</span><span>{$t('create.envelope_size', { values: { bytes: readableBytes(envelopeBytes) } })}</span>{#if maxEnvelopeBytes}<span>{$t('create.limit', { values: { bytes: readableBytes(maxEnvelopeBytes) } })}</span>{/if}{#if tooLarge}<strong class="size-error" role="alert">{$t('create.over_limit', { values: { overage: readableBytes(overageBytes), name: fileIsLargest && largestFile ? safeFilename(largestFile.name, $t('files.unnamed')) : $t('create.note_content') } })}</strong>{/if}</div>
-			<div class="create"><Button variant="primary" style="width:100%" data-testid="create-button" type="submit" disabled={empty || busy || tooLarge || $status.state !== 'ready' || (hasPassword && password.length === 0)}>{#if phase !== 'idle'}<Loader/> {$t(`create.phase.${phase}`)}{:else}{$t('create.submit')}{/if}</Button>{#if empty}<p class="help">{$t('create.add_something')}</p>{:else if hasPassword && password.length === 0}<p class="help">{$t('create.password_required')}</p>{/if}</div>
+			<div class="summary"><span>{$t('create.files_count', { values: { count: files.length } })}</span><span>{$t('create.envelope_size', { values: { bytes: readableBytes(envelopeBytes) } })}</span>{#if maxEnvelopeBytes}<span>{$t('create.limit', { values: { bytes: readableBytes(maxEnvelopeBytes) } })}</span>{/if}{#if tooLarge}<strong class="size-error" role="alert">{$t('create.over_limit', { values: { overage: readableBytes(overageBytes), name: fileIsLargest && largestFile ? safeFilename(largestFile.name, $t('files.unnamed')) : $t('create.note_content') } })}</strong>{/if}</div>
+			<div class="create"><Button variant="primary" data-testid="create-button" type="submit" disabled={empty || busy || tooLarge || $status.state !== 'ready' || (hasPassword && password.length === 0)}>{#if phase !== 'idle'}<Loader/> {$t(`create.phase.${phase}`)}{:else}{$t('create.submit')}{/if}</Button>{#if empty}<p class="help">{$t('create.add_something')}</p>{:else if hasPassword && password.length === 0}<p class="help">{$t('create.password_required')}</p>{/if}</div>
 		</aside>
 	</fieldset>
 	<div class="live" aria-live="polite" aria-atomic="true">{#if phase !== 'idle'}{$t(`create.phase.${phase}`)}{/if}</div>
@@ -167,7 +195,7 @@
 <style>
 	.intro { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-5); margin-bottom: var(--space-5); } .intro h1 { max-width: 18ch; margin-top: var(--space-3); font-size: var(--text-2xl); background: linear-gradient(92deg, var(--accent-700) 20%, var(--accent-500)); -webkit-background-clip: text; background-clip: text; color: transparent; } .intro p { max-width: 60ch; margin-top: var(--space-2); color: var(--ink-soft); font-size: var(--text-lg); } .cat-art { position: relative; width: 9rem; height: 4.5rem; color: var(--accent-600); } .cat-head { position: absolute; inset-block-end: 0; inset-inline-end: 0; padding: var(--space-3); border: 2px solid var(--accent-600); border-radius: 45% 45% 35% 35%; background: var(--surface-accent); font: var(--text-sm)/1 var(--font-mono); animation: bob 8s ease-in-out infinite; } .cat-head::before, .cat-head::after { content: ''; position: absolute; inset-block-start: -.58rem; width: 0; height: 0; border-inline: .42rem solid transparent; border-block-end: .68rem solid var(--accent-600); } .cat-head::before { inset-inline-start: .7rem; transform: rotate(-14deg); } .cat-head::after { inset-inline-end: .7rem; transform: rotate(14deg); } .cat-head b { margin-inline: var(--space-1); } .tail { position: absolute; width: 5rem; height: 3rem; inset-block-end: .25rem; inset-inline-start: .5rem; border-block-end: .4rem solid var(--accent-600); border-inline-start: .4rem solid var(--accent-600); border-radius: 0 0 0 100%; transform-origin: 100% 100%; animation: tail 6.5s ease-in-out infinite; } @keyframes bob { 50% { transform: translateY(-.2rem); } } @keyframes tail { 50% { transform: rotate(3deg); } }
 	.status-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.composer > fieldset { display: grid; grid-template-columns: minmax(0, 2fr) 18rem; } .editor { min-width: 0; padding: var(--space-5); } .attach { margin-top: var(--space-5); } .options { display: flex; min-width: 0; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-inline-start: 1px solid var(--border); background: var(--surface-accent); border-radius: 0 var(--radius-lg) var(--radius-lg) 0; } .format-row { display: flex; align-items: end; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); } .formats { display: flex; flex-wrap: wrap; gap: var(--space-2); } .formats legend { width: 100%; margin-bottom: var(--space-1); } .formats label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 2.25rem; padding: var(--space-1) var(--space-3); border: 1px solid var(--border-strong); border-radius: 99rem; background: var(--surface); cursor: pointer; font-weight: 700; transition: border-color var(--duration-ui) var(--ease-out), background var(--duration-ui) var(--ease-out); } .formats label:hover { border-color: var(--accent-600); } .formats label:has(input:checked) { border-color: var(--accent-600); background: var(--surface-strong); } .formats input { width: 1.05rem; min-height: 1.05rem; margin: 0; accent-color: var(--accent-600); } .preview-toggle { min-width: 6rem; } .preview { min-height: 18rem; margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: auto; } .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; } .empty-preview { color: var(--ink-muted); } .local-note { margin-block: var(--space-4) 0; color: var(--ink-soft); } details { padding: var(--space-2) var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); transition: border-color var(--duration-ui) var(--ease-out); } details:hover, details[open] { border-color: var(--accent-600); } details summary { min-height: 2.75rem; cursor: pointer; font-weight: 700; } details p { margin-block: var(--space-3) var(--space-2); padding-top: var(--space-3); border-top: 1px dashed var(--border); color: var(--ink-muted); font-size: var(--text-sm); line-height: 1.6; } .summary { display: grid; gap: var(--space-1); padding-block: var(--space-3); border-block: 1px solid var(--border); color: var(--ink-muted); font-size: var(--text-sm); } .create { width: 100%; } .live { min-height: 1px; } .form-error { margin: var(--space-4); }
-	.create .help { margin-top: var(--space-3); text-align: center; }
+	.create > :global(button) { width: 100%; } .create .help { margin-top: var(--space-3); text-align: center; }
 	:global([dir='rtl']) .options { border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
 	:global([dir='rtl']) .tail { border-radius: 0 0 100% 0; transform-origin: 0 100%; animation-name: tail-rtl; }
 	@keyframes tail-rtl { 50% { transform: rotate(-3deg); } }

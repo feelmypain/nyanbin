@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { t } from 'svelte-intl-precompile'
+	import { appendFiles } from '$lib/utils'
 	interface Props { files?: File[]; disabled?: boolean }
 	let { files = $bindable([]), disabled = false }: Props = $props()
 	let dragging = $state(false)
-	function add(list: FileList | null) { if (disabled || !list) return; files = [...files, ...Array.from(list)] }
+	function add(list: FileList | null) { if (disabled || !list) return; files = appendFiles(files, Array.from(list)) }
 	function input(event: Event) { const picker = event.currentTarget as HTMLInputElement; add(picker.files); picker.value = '' }
 	function drop(event: DragEvent) { event.preventDefault(); dragging = false; if (!disabled) add(event.dataTransfer?.files ?? null) }
 </script>

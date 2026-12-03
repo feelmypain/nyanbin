@@ -140,7 +140,12 @@ export async function reveal(page: Page, link: string, password?: string): Promi
   await page.goto('about:blank')
   await page.goto(link)
   await expect(page.getByTestId('reveal-gate')).toBeVisible()
-  if (password) await page.getByTestId('show-note-password').fill(password)
+  if (password) {
+    // A link that carries a secret folds the password of older links away.
+    const field = page.getByTestId('show-note-password')
+    if (!(await field.isVisible())) await page.getByTestId('show-note-password-toggle').click()
+    await field.fill(password)
+  }
   await page.getByTestId('show-note-button').click()
   await expect(page.getByTestId('result')).toBeVisible()
 }

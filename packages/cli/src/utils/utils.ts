@@ -1,13 +1,27 @@
+import { constants } from 'node:fs'
 import { exit as exitNode } from 'node:process'
 import { API, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
 import { NyanbinError } from '../shared/protocol.js'
+
+// Undefined on Windows, whatever the type declarations say.
+export const O_NOFOLLOW: number | undefined = constants.O_NOFOLLOW
 
 export function exit(message: string): never {
   console.error(message)
   exitNode(1)
 }
 
+function waitingTime(seconds: number): string {
+  if (seconds < 120) return `${seconds} second${seconds === 1 ? '' : 's'}`
+  const minutes = Math.ceil(seconds / 60)
+  if (minutes < 120) return `${minutes} minutes`
+  return `${Math.ceil(minutes / 60)} hours`
+}
+
 export function errorMessage(error: unknown): string {
+  if (error instanceof NyanbinError && error.retryAfter !== undefined) {
+    return `${error.message} (${error.retryAfter <= 0 ? 'try again now' : `try again in ${waitingTime(error.retryAfter)}`})`
+  }
   if (error instanceof NyanbinError || error instanceof Error) return error.message
   return 'unknown error'
 }

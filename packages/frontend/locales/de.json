@@ -7,11 +7,13 @@
 		"show_password": "Passwort anzeigen",
 		"hide_password": "Passwort ausblenden",
 		"retry": "Erneut versuchen",
+		"retry_when": "Versuche es {when} erneut.",
+		"retry_later": "Versuche es später erneut.",
 		"working": "Wird verarbeitet…"
 	},
 	"nav": {
 		"label": "Hauptnavigation",
-		"home": "Nyanbin-Startseite",
+		"home": "Startseite von {brand}",
 		"about": "Über Nyanbin",
 		"skip": "Zum Inhalt springen"
 	},
@@ -73,11 +75,11 @@
 		"read_cap": "Anzahl der Abrufe begrenzen",
 		"read_cap_help": "Ein einzelner Abruf löscht die Notiz nach dem Lesen. Der Abruf wird bereits vor der lokalen Entschlüsselung verbraucht.",
 		"max_reads": "Maximale Abrufe",
-		"password_toggle": "Zusätzliches Passwort verlangen",
+		"password_toggle": "Mit Passwort schützen",
 		"password_help": "Der Link bleibt ohne Geheimnis: Nur dieses Passwort kann die Notiz entschlüsseln. Teilen Sie es separat.",
 		"how_title": "So funktioniert der versiegelte Umschlag",
 		"how_body": "Nyanbin reserviert eine ID und genaue Gültigkeitsregeln, verschlüsselt lokal mit AES-256-GCM, bindet diese öffentlichen Regeln als authentifizierte Daten ein und lädt den Umschlag dann hoch. Wer den vollständigen Link und das Passwort hat, kann ihn öffnen.",
-		"files_count": "Anhänge",
+		"files_count": "{count, plural, one {# Anhang} other {# Anhänge}}",
 		"envelope_size": "Verschlüsselter Umschlag: {bytes}",
 		"limit": "Serverlimit für Umschläge: {bytes}",
 		"over_limit": "Um {overage} überschritten. Größter Anteil: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "Der verschlüsselte Umschlag überschreitet das Serverlimit um {overage}. Größter Anteil: {name}.",
 			"network": "Der Server konnte nicht erreicht werden. Dein Entwurf bleibt hier erhalten; versuche es bitte erneut.",
 			"failed": "Die Notiz konnte nicht erstellt werden. Dein Entwurf wurde nicht gelöscht.",
-			"password": "Gib ein nicht leeres zusätzliches Passwort ein.",
+			"rate_limited": "Dein Netzwerk hat das Limit dieser Instanz für neue Notizen erreicht. Dein Entwurf bleibt hier erhalten. {retry}",
+			"storage_pressure": "Der Speicher dieser Instanz ist fast voll. Versuche es mit einer kleineren Notiz oder später erneut. Dein Entwurf bleibt hier erhalten.",
+			"writes_disabled": "Der Betreiber hat neue Notizen auf dieser Instanz pausiert. Dein Entwurf bleibt hier erhalten; versuche es später erneut.",
+			"unavailable": "Diese Instanz ist vorübergehend nicht verfügbar. Dein Entwurf bleibt hier erhalten; versuche es gleich noch einmal.",
+			"password": "Gib ein Passwort ein, um die Notiz zu schützen.",
 			"file_name": "Der Name eines Anhangs ist ungültig. Benenne die Datei um und füge sie erneut hinzu.",
 			"duplicate_files": "Die Namen von Anhängen müssen eindeutig sein. Entferne das Duplikat „{name}“ oder benenne es um."
 		},
 		"page_title": "Verschlüsselte Notiz erstellen",
 		"meta_description": "Teile verschlüsselte Notizen und Anhänge über einen geheimen Link mit Ablaufdatum.",
-		"password_required": "Gib das zusätzliche Passwort ein oder deaktiviere die Option.",
+		"password_required": "Gib ein Passwort ein oder schalte den Passwortschutz aus.",
 		"loading_instance": "Limits und Funktionen dieser Instanz werden geladen…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "Der verschlüsselte Umschlag ist nicht mehr auf dem Server verfügbar.",
 		"create_another": "Weitere Notiz erstellen",
 		"short_summary": "Kurzlink",
-		"short_help": "Erzeuge einen kompakten /s/-Code für diese Notiz. Nur mit zusätzlichem Passwort verfügbar, denn Kurzcodes sind erratbar und erst das Passwort hält die Notiz versiegelt.",
+		"short_help": "Erzeuge einen kompakten /s/-Code für diese Notiz. Nur für passwortgeschützte Notizen verfügbar, denn Kurzcodes sind erratbar und erst das Passwort hält die Notiz versiegelt.",
 		"short_create": "Kurzlink erstellen",
-		"short_failed": "Der Kurzlink konnte nicht erstellt werden. Der Server ist möglicherweise nicht erreichbar oder das Limit wurde erreicht.",
+		"short_failed": "Der Kurzlink konnte nicht erstellt werden. Der Server ist möglicherweise nicht erreichbar; versuche es später erneut.",
+		"short_rate_limited": "Der Kurzlink konnte nicht erstellt werden, weil aus deinem Netzwerk zu viele Anfragen kamen. {retry}",
 		"short_link": "Kurzlink (ohne Geheimnis)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "Beim Anzeigen wird ein Abruf verbraucht, bevor dieser Browser entschlüsselt. Auch ein falsches Passwort, ein beschädigter Link oder ein geschlossener Tab kann diesen Abruf verbrauchen.",
 		"expires": "Läuft ab",
 		"remaining": "Verbleibende Abrufe",
-		"password_optional": "Zusätzliches Passwort, falls vom Absender festgelegt",
-		"password_help": "Lass das Feld leer, wenn kein Passwort festgelegt wurde.",
+		"password_optional": "Hat dir der Absender auch ein Passwort gegeben?",
+		"password_help": "Nur manche älteren Links brauchen zusätzlich ein Passwort. Lass das Feld leer, wenn dir der Absender keines gegeben hat.",
 		"password_required_label": "Passwort",
 		"password_required_help": "Diese Notiz ist mit einem Passwort versiegelt. Zum Entschlüsseln eingeben.",
 		"password_shared_help": "Dieser Link enthält kein Geheimnis. Nur das separat geteilte Passwort kann die Notiz entschlüsseln.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "Der Umschlag konnte nicht authentifiziert werden. Dieser Abruf wurde bereits verbraucht; kläre das Passwort oder den vollständigen Link mit dem Absender.",
 			"consumed": "Die Notiz ist nicht mehr verfügbar. Möglicherweise ist sie abgelaufen, wurde zurückgezogen oder hat ihr Abruflimit erreicht.",
 			"network": "Beim Abrufen ist ein Netzwerkfehler aufgetreten. Der Server hat möglicherweise bereits einen Abruf verbraucht; frage vor einem erneuten Versuch bei einer Einmal-Notiz den Absender.",
+			"rate_limited": "Gerade kommen zu viele Anfragen aus deinem Netzwerk. Es wurde kein Abruf verbraucht. {retry}",
 			"reveal_consumed": "Der Abruf ist fehlgeschlagen, nachdem er möglicherweise bereits verbraucht wurde. Prüfe die Verfügbarkeit, bevor du es bewusst erneut versuchst.",
 			"password_required": "Geben Sie das Passwort ein, um diese Notiz zu entschlüsseln."
 		}

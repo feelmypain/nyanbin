@@ -7,11 +7,13 @@
 		"show_password": "Zobrazit heslo",
 		"hide_password": "Skrýt heslo",
 		"retry": "Zkusit znovu",
+		"retry_when": "Zkuste to znovu {when}.",
+		"retry_later": "Zkuste to znovu později.",
 		"working": "Probíhá zpracování…"
 	},
 	"nav": {
 		"label": "Hlavní navigace",
-		"home": "Domů na Nyanbin",
+		"home": "Domů na {brand}",
 		"about": "O aplikaci",
 		"skip": "Přejít k obsahu"
 	},
@@ -45,9 +47,9 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"minutes": "{count, plural, =1 {1 minuta} few {# minuty} other {# minut}}",
-		"hours": "{count, plural, =1 {1 hodina} few {# hodiny} other {# hodin}}",
-		"days": "{count, plural, =1 {1 den} few {# dny} other {# dní}}"
+		"minutes": "{count, plural, one {# minuta} few {# minuty} many {# minuty} other {# minut}}",
+		"hours": "{count, plural, one {# hodina} few {# hodiny} many {# hodiny} other {# hodin}}",
+		"days": "{count, plural, one {# den} few {# dny} many {# dne} other {# dní}}"
 	},
 	"create": {
 		"eyebrow": "Soukromé sdílení bez starostí",
@@ -73,11 +75,11 @@
 		"read_cap": "Omezit počet zobrazení",
 		"read_cap_help": "Při jediném zobrazení zpráva po přečtení zanikne. Zobrazení se započítá ještě před místním dešifrováním.",
 		"max_reads": "Nejvyšší počet zobrazení",
-		"password_toggle": "Vyžadovat heslo jako druhý faktor",
+		"password_toggle": "Chránit heslem",
 		"password_help": "Odkaz zůstává holý: poznámku dešifruje pouze toto heslo. Sdílejte ho zvlášť.",
 		"how_title": "Jak zapečetěná obálka funguje",
 		"how_body": "Nyanbin vyhradí ID a přesnou dobu platnosti, data zašifruje přímo v prohlížeči pomocí AES-256-GCM, sváže veřejná pravidla jako autentizovaná data a obálku odešle. Zobrazit ji může každý, kdo má úplný odkaz a heslo.",
-		"files_count": "přílohy",
+		"files_count": "{count, plural, one {# příloha} few {# přílohy} many {# přílohy} other {# příloh}}",
 		"envelope_size": "Šifrovaná obálka: {bytes}",
 		"limit": "Limit obálky na serveru: {bytes}",
 		"over_limit": "Limit překročen o {overage}. Nejvíce zabírá: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "Šifrovaná obálka překračuje limit serveru o {overage}. Nejvíce zabírá: {name}.",
 			"network": "Server se nepodařilo kontaktovat. Váš koncept zůstává tady; zkuste to znovu.",
 			"failed": "Zprávu se nepodařilo vytvořit. Váš koncept nebyl smazán.",
-			"password": "Zadejte neprázdné heslo pro druhý faktor.",
+			"rate_limited": "Vaše síť dosáhla limitu této instance pro nové zprávy. Váš koncept zůstává tady. {retry}",
+			"storage_pressure": "Této instanci téměř došlo úložiště. Zkuste menší zprávu, nebo to zkuste znovu později. Váš koncept zůstává tady.",
+			"writes_disabled": "Provozovatel na této instanci pozastavil vytváření nových zpráv. Váš koncept zůstává tady; zkuste to znovu později.",
+			"unavailable": "Tato instance je dočasně nedostupná. Váš koncept zůstává tady; zkuste to za chvíli znovu.",
+			"password": "Zadejte heslo, kterým zprávu ochráníte.",
 			"file_name": "Název přílohy není platný. Soubor přejmenujte a znovu přidejte.",
 			"duplicate_files": "Názvy příloh musí být jedinečné. Duplicitní soubor „{name}“ odeberte nebo přejmenujte."
 		},
 		"page_title": "Vytvořit šifrovanou zprávu",
 		"meta_description": "Sdílejte šifrované zprávy a přílohy pomocí tajného odkazu s omezenou platností.",
-		"password_required": "Zadejte heslo pro druhý faktor, nebo tuto možnost vypněte.",
+		"password_required": "Zadejte heslo, nebo ochranu heslem vypněte.",
 		"loading_instance": "Načítání limitů a možností této instance…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "Šifrovaná obálka již na serveru není dostupná.",
 		"create_another": "Vytvořit další zprávu",
 		"short_summary": "Krátký odkaz",
-		"short_help": "Vytvořte kompaktní kód /s/ pro tuto zprávu. Je k dispozici jen s heslem druhého faktoru, protože krátké kódy lze uhodnout a zprávu drží zapečetěnou právě heslo.",
+		"short_help": "Vytvořte kompaktní kód /s/ pro tuto zprávu. Je k dispozici jen pro zprávy chráněné heslem, protože krátké kódy lze uhodnout a zprávu drží zapečetěnou právě heslo.",
 		"short_create": "Vytvořit krátký odkaz",
-		"short_failed": "Krátký odkaz se nepodařilo vytvořit. Server může být nedostupný, nebo byl dosažen limit.",
+		"short_failed": "Krátký odkaz se nepodařilo vytvořit. Server může být nedostupný; zkuste to znovu později.",
+		"short_rate_limited": "Krátký odkaz se nepodařilo vytvořit, protože z vaší sítě přišlo příliš mnoho požadavků. {retry}",
 		"short_link": "Krátký odkaz (bez tajemství)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "Zobrazení se započítá ještě před dešifrováním v tomto prohlížeči. I chybné heslo, poškozený odkaz nebo zavřená karta mohou toto zobrazení spotřebovat.",
 		"expires": "Platnost vyprší",
 		"remaining": "Zbývající zobrazení",
-		"password_optional": "Heslo pro druhý faktor, pokud ho odesílatel nastavil",
-		"password_help": "Pokud odesílatel heslo nenastavil, ponechte pole prázdné.",
+		"password_optional": "Dal vám odesílatel i heslo?",
+		"password_help": "Heslo navíc potřebují jen některé starší odkazy. Pokud vám ho odesílatel nedal, ponechte pole prázdné.",
 		"password_required_label": "Heslo",
 		"password_required_help": "Tato poznámka je zapečetěna heslem. Zadejte ho pro dešifrování.",
 		"password_shared_help": "Tento odkaz nenese žádné tajemství. Poznámku dešifruje pouze heslo sdílené odesílatelem zvlášť.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "Pravost obálky se nepodařilo ověřit. Toto zobrazení už bylo spotřebováno; ověřte u odesílatele heslo nebo úplnost odkazu.",
 			"consumed": "Zpráva už není dostupná. Mohla vypršet, být zneplatněna nebo dosáhnout limitu zobrazení.",
 			"network": "Při zobrazování došlo k chybě sítě. Server už mohl zobrazení spotřebovat; před dalším pokusem o jednorázovou zprávu se poraďte s odesílatelem.",
+			"rate_limited": "Z vaší sítě teď přichází příliš mnoho požadavků. Žádné zobrazení se nespotřebovalo. {retry}",
 			"reveal_consumed": "Zobrazení selhalo poté, co už mohlo být spotřebováno. Před vědomým dalším pokusem ověřte dostupnost.",
 			"password_required": "Zadejte heslo pro dešifrování této poznámky."
 		}

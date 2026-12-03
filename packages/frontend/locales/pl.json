@@ -7,11 +7,13 @@
 		"show_password": "Pokaż hasło",
 		"hide_password": "Ukryj hasło",
 		"retry": "Spróbuj ponownie",
+		"retry_when": "Spróbuj ponownie {when}.",
+		"retry_later": "Spróbuj ponownie później.",
 		"working": "Przetwarzanie…"
 	},
 	"nav": {
 		"label": "Główna nawigacja",
-		"home": "Strona główna Nyanbin",
+		"home": "Strona główna {brand}",
 		"about": "O aplikacji",
 		"skip": "Przejdź do treści"
 	},
@@ -45,9 +47,9 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"minutes": "{count, plural, =1 {1 min} other {# min}}",
-		"hours": "{count, plural, =1 {1 godz.} other {# godz.}}",
-		"days": "{count, plural, =1 {1 dzień} other {# dni}}"
+		"minutes": "{count, plural, one {# minuta} few {# minuty} many {# minut} other {# minuty}}",
+		"hours": "{count, plural, one {# godzina} few {# godziny} many {# godzin} other {# godziny}}",
+		"days": "{count, plural, one {# dzień} few {# dni} many {# dni} other {# dnia}}"
 	},
 	"create": {
 		"eyebrow": "Prywatne udostępnianie bez komplikacji",
@@ -73,11 +75,11 @@
 		"read_cap": "Ogranicz liczbę odczytów",
 		"read_cap_help": "Jeden odczyt oznacza usunięcie po przeczytaniu. Odczyt jest zużywany przed lokalnym odszyfrowaniem.",
 		"max_reads": "Maksymalna liczba odczytów",
-		"password_toggle": "Wymagaj dodatkowego hasła",
+		"password_toggle": "Chroń hasłem",
 		"password_help": "Link pozostaje czysty: notatkę odszyfruje tylko to hasło. Przekaż je osobno.",
 		"how_title": "Jak działa zapieczętowana koperta",
 		"how_body": "Nyanbin rezerwuje identyfikator i dokładny okres ważności, szyfruje dane lokalnie za pomocą AES-256-GCM, wiąże te publiczne zasady jako dane uwierzytelnione, a następnie przesyła kopertę. Każda osoba mająca pełne łącze i hasło może ją odczytać.",
-		"files_count": "załączniki",
+		"files_count": "{count, plural, one {# załącznik} few {# załączniki} many {# załączników} other {# załącznika}}",
 		"envelope_size": "Zaszyfrowana koperta: {bytes}",
 		"limit": "Limit koperty na serwerze: {bytes}",
 		"over_limit": "Przekroczono o {overage}. Największy element: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "Zaszyfrowana koperta przekracza limit serwera o {overage}. Największy element: {name}.",
 			"network": "Nie udało się połączyć z serwerem. Wersja robocza pozostaje tutaj — spróbuj ponownie.",
 			"failed": "Nie udało się utworzyć notatki. Wersja robocza nie została wyczyszczona.",
-			"password": "Wprowadź niepuste dodatkowe hasło.",
+			"rate_limited": "Twoja sieć osiągnęła limit nowych notatek w tej instancji. Wersja robocza pozostaje tutaj. {retry}",
+			"storage_pressure": "W tej instancji prawie zabrakło miejsca. Spróbuj z mniejszą notatką albo spróbuj ponownie później. Wersja robocza pozostaje tutaj.",
+			"writes_disabled": "Operator wstrzymał tworzenie nowych notatek w tej instancji. Wersja robocza pozostaje tutaj — spróbuj ponownie później.",
+			"unavailable": "Ta instancja jest chwilowo niedostępna. Wersja robocza pozostaje tutaj — spróbuj ponownie za chwilę.",
+			"password": "Wprowadź hasło, aby chronić notatkę.",
 			"file_name": "Nazwa załącznika jest nieprawidłowa. Zmień nazwę pliku i dodaj go ponownie.",
 			"duplicate_files": "Nazwy załączników muszą być unikalne. Usuń duplikat „{name}” lub zmień jego nazwę."
 		},
 		"page_title": "Utwórz zaszyfrowaną notatkę",
 		"meta_description": "Udostępniaj zaszyfrowane notatki i załączniki za pomocą wygasającego tajnego łącza.",
-		"password_required": "Wprowadź dodatkowe hasło albo wyłącz tę opcję.",
+		"password_required": "Wprowadź hasło albo wyłącz ochronę hasłem.",
 		"loading_instance": "Wczytywanie limitów i możliwości tej instancji…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "Zaszyfrowana koperta nie jest już dostępna na serwerze.",
 		"create_another": "Utwórz kolejną notatkę",
 		"short_summary": "Krótki link",
-		"short_help": "Utwórz kompaktowy kod /s/ dla tej notatki. Dostępne tylko z dodatkowym hasłem, bo krótkie kody można odgadnąć, a notatkę zapieczętowaną trzyma właśnie hasło.",
+		"short_help": "Utwórz kompaktowy kod /s/ dla tej notatki. Dostępne tylko dla notatek chronionych hasłem, bo krótkie kody można odgadnąć, a notatkę zapieczętowaną trzyma właśnie hasło.",
 		"short_create": "Utwórz krótki link",
-		"short_failed": "Nie udało się utworzyć krótkiego linku. Serwer może być niedostępny albo osiągnięto limit.",
+		"short_failed": "Nie udało się utworzyć krótkiego linku. Serwer może być niedostępny — spróbuj ponownie później.",
+		"short_rate_limited": "Nie udało się utworzyć krótkiego linku, bo z Twojej sieci wysłano zbyt wiele żądań. {retry}",
 		"short_link": "Krótki link (bez sekretu)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "Odczyt jest zużywany, zanim ta przeglądarka odszyfruje notatkę. Błędne hasło, uszkodzone łącze lub zamknięcie karty także może go zużyć.",
 		"expires": "Wygasa",
 		"remaining": "Pozostałe odczyty",
-		"password_optional": "Dodatkowe hasło, jeśli zostało ustawione przez nadawcę",
-		"password_help": "Pozostaw puste, jeśli nadawca nie ustawił hasła.",
+		"password_optional": "Czy nadawca przekazał Ci też hasło?",
+		"password_help": "Hasła wymagają też tylko niektóre starsze linki. Pozostaw puste, jeśli nadawca go nie przekazał.",
 		"password_required_label": "Hasło",
 		"password_required_help": "Ta notatka jest zapieczętowana hasłem. Wpisz je, aby odszyfrować.",
 		"password_shared_help": "Ten link nie zawiera żadnego sekretu. Notatkę odszyfruje tylko hasło przekazane osobno przez nadawcę.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "Nie udało się uwierzytelnić koperty. Ten odczyt został już zużyty — sprawdź z nadawcą hasło lub pełne łącze.",
 			"consumed": "Notatka nie jest już dostępna. Mogła wygasnąć, zostać unieważniona lub osiągnąć limit odczytów.",
 			"network": "Podczas odczytu wystąpił błąd sieci. Serwer mógł już zużyć odczyt; przed ponowną próbą otwarcia jednorazowej notatki skontaktuj się z nadawcą.",
+			"rate_limited": "Z Twojej sieci płynie teraz zbyt wiele żądań. Nie zużyto żadnego odczytu. {retry}",
 			"reveal_consumed": "Odczyt nie powiódł się i mógł zostać zużyty. Przed świadomą ponowną próbą sprawdź dostępność notatki.",
 			"password_required": "Wpisz hasło, aby odszyfrować tę notatkę."
 		}

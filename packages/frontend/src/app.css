@@ -1,6 +1,16 @@
 @import '@fontsource/atkinson-hyperlegible/400.css';
 @import '@fontsource/atkinson-hyperlegible/700.css';
-@import '@fontsource/m-plus-rounded-1c/700.css';
+
+/* The display face in the alphabets this needs. Japanese and Chinese add the full set, split
+   into chunks fetched as characters appear, from the layout. fontsource's per-alphabet files
+   lack these unicode-ranges, and without them every file would be fetched for any heading. */
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-cyrillic-ext-700-normal.woff2') format('woff2'); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-cyrillic-700-normal.woff2') format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-greek-ext-700-normal.woff2') format('woff2'); unicode-range: U+1F00-1FFF; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-greek-700-normal.woff2') format('woff2'); unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-vietnamese-700-normal.woff2') format('woff2'); unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-latin-ext-700-normal.woff2') format('woff2'); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: 'M PLUS Rounded 1c'; font-style: normal; font-display: swap; font-weight: 700; src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-latin-700-normal.woff2') format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
 
 * { box-sizing: border-box; }
 :root {
@@ -14,6 +24,8 @@
 	--canvas: #f5f9ff; --surface: #fcfdff; --surface-accent: #edf5ff; --surface-strong: #dbeaff;
 	--ink: #13213b; --ink-soft: #334765; --ink-muted: #4a6280;
 	--accent-700: #1d4783; --accent-600: #255daa; --accent-500: #3475c8;
+	/* The primary button gradient. Its text keeps at least 4.5:1 contrast at every point. */
+	--primary-start: #3172c5; --primary-end: var(--accent-600);
 	--border: #afc6e6; --border-strong: #647fa3;
 	--success: #166345; --success-surface: #e8f8f0; --danger: #9d2f45; --danger-surface: #fff0f3; --warning: #674b16; --warning-surface: #fff3d5; --on-primary: #f7faff; --qr-paper: #f8fbff; --qr-ink: #14233d;
 	--radius-sm: .375rem; --radius-md: .625rem; --radius-lg: .875rem;
@@ -27,7 +39,7 @@
 	color-scheme: dark;
 	--canvas: #08090c; --surface: #101217; --surface-accent: #161a22; --surface-strong: #232936;
 	--ink: #eef1f7; --ink-soft: #c3cad8; --ink-muted: #99a3b6;
-	--accent-700: #a5c8ff; --accent-600: #6ea3ef; --accent-500: #80b2f5; --border: #2a303d; --border-strong: #5e6878;
+	--accent-700: #a5c8ff; --accent-600: #6ea3ef; --accent-500: #80b2f5; --primary-start: var(--accent-500); --primary-end: var(--accent-600); --border: #2a303d; --border-strong: #5e6878;
 	--success: #7fdcb1; --success-surface: #10241d; --danger: #ff9db0; --danger-surface: #2c151c; --warning: #f0cd85; --warning-surface: #2a2213; --on-primary: #081018; --qr-paper: #f8fbff; --qr-ink: #14233d;
 	--shadow-keyline: inset 0 1px 0 rgb(255 255 255 / .06), 0 2px 0 rgb(0 0 0 / .5); --shadow-panel: 0 2px 0 rgb(0 0 0 / .45), 0 14px 32px rgb(0 0 0 / .35);
 	--select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23a5c8ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -35,7 +47,7 @@
 :root[theme='red'] {
 	--canvas: #fff4f4; --surface: #fffbfb; --surface-accent: #ffe9ec; --surface-strong: #ffd4da;
 	--ink: #3c1220; --ink-soft: #63293a; --ink-muted: #7e4155;
-	--accent-700: #a81e3f; --accent-600: #c92c52; --accent-500: #e04a6d;
+	--accent-700: #a81e3f; --accent-600: #c92c52; --accent-500: #e04a6d; --primary-start: #ce385f; --primary-end: #b71444;
 	--border: #efb9c4; --border-strong: #b06a7c;
 	--shadow-keyline: inset 0 1px 0 rgb(255 255 255 / .78), 0 2px 0 rgb(168 30 63 / .14);
 	--shadow-panel: 0 2px 0 rgb(168 30 63 / .12), 0 12px 28px rgb(168 30 63 / .08);
@@ -44,7 +56,7 @@
 :root[theme='green'] {
 	--canvas: #f3faf3; --surface: #fbfffb; --surface-accent: #e7f6e9; --surface-strong: #d0ecd5;
 	--ink: #12281a; --ink-soft: #2c4a36; --ink-muted: #446752;
-	--accent-700: #1e6b3c; --accent-600: #2a8a4f; --accent-500: #3aa663;
+	--accent-700: #1e6b3c; --accent-600: #2a8a4f; --accent-500: #3aa663; --primary-start: #008343; --primary-end: #007038;
 	--border: #b3d9bd; --border-strong: #6d9a7b;
 	--shadow-keyline: inset 0 1px 0 rgb(255 255 255 / .78), 0 2px 0 rgb(30 107 60 / .14);
 	--shadow-panel: 0 2px 0 rgb(30 107 60 / .12), 0 12px 28px rgb(30 107 60 / .08);
@@ -53,7 +65,7 @@
 :root[theme='pink'] {
 	--canvas: #fdf4fa; --surface: #fffbfd; --surface-accent: #fbe7f3; --surface-strong: #f6d2e8;
 	--ink: #3a1230; --ink-soft: #5f2c50; --ink-muted: #7d4569;
-	--accent-700: #a62477; --accent-600: #c43a92; --accent-500: #d95bab;
+	--accent-700: #a62477; --accent-600: #c43a92; --accent-500: #d95bab; --primary-start: #be4192; --primary-end: #ad207e;
 	--border: #ecb9d9; --border-strong: #a86e93;
 	--shadow-keyline: inset 0 1px 0 rgb(255 255 255 / .78), 0 2px 0 rgb(166 36 119 / .14);
 	--shadow-panel: 0 2px 0 rgb(166 36 119 / .12), 0 12px 28px rgb(166 36 119 / .08);
@@ -61,7 +73,7 @@
 }
 @media (prefers-color-scheme: dark) {
 	:root:not([theme]) {
-		color-scheme: dark; --canvas: #08090c; --surface: #101217; --surface-accent: #161a22; --surface-strong: #232936; --ink: #eef1f7; --ink-soft: #c3cad8; --ink-muted: #99a3b6; --accent-700: #a5c8ff; --accent-600: #6ea3ef; --accent-500: #80b2f5; --border: #2a303d; --border-strong: #5e6878; --success: #7fdcb1; --success-surface: #10241d; --danger: #ff9db0; --danger-surface: #2c151c; --warning: #f0cd85; --warning-surface: #2a2213; --on-primary: #081018; --qr-paper: #f8fbff; --qr-ink: #14233d;
+		color-scheme: dark; --canvas: #08090c; --surface: #101217; --surface-accent: #161a22; --surface-strong: #232936; --ink: #eef1f7; --ink-soft: #c3cad8; --ink-muted: #99a3b6; --accent-700: #a5c8ff; --accent-600: #6ea3ef; --accent-500: #80b2f5; --primary-start: var(--accent-500); --primary-end: var(--accent-600); --border: #2a303d; --border-strong: #5e6878; --success: #7fdcb1; --success-surface: #10241d; --danger: #ff9db0; --danger-surface: #2c151c; --warning: #f0cd85; --warning-surface: #2a2213; --on-primary: #081018; --qr-paper: #f8fbff; --qr-ink: #14233d;
 		--shadow-keyline: inset 0 1px 0 rgb(255 255 255 / .06), 0 2px 0 rgb(0 0 0 / .5); --shadow-panel: 0 2px 0 rgb(0 0 0 / .45), 0 14px 32px rgb(0 0 0 / .35);
 		--select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23a5c8ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 	}
@@ -80,7 +92,7 @@ select { appearance: none; padding-inline-end: 2.6rem; background-image: var(--s
 [dir='rtl'] select { background-position: .95rem center; }
 select:hover:not(:disabled) { border-color: var(--accent-600); }
 option { background: var(--surface); color: var(--ink); }
-input[type='file']::file-selector-button { min-height: 2.25rem; margin-inline-end: var(--space-3); padding: var(--space-1) var(--space-3); border: 1px solid var(--accent-700); border-radius: 99rem; background: var(--accent-600); color: var(--on-primary); font: inherit; font-weight: 700; cursor: pointer; transition: background var(--duration-ui) var(--ease-out); }
+input[type='file']::file-selector-button { min-height: 2.25rem; margin-inline-end: var(--space-3); padding: var(--space-1) var(--space-3); border: 1px solid var(--accent-700); border-radius: 99rem; background: var(--primary-end); color: var(--on-primary); font: inherit; font-weight: 700; cursor: pointer; transition: background var(--duration-ui) var(--ease-out); }
 input[type='file']:hover:not(:disabled)::file-selector-button { background: var(--accent-700); }
 input[type='file']:disabled::file-selector-button { border-color: var(--border); background: var(--surface); color: var(--ink-muted); cursor: not-allowed; }
 summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); list-style: none; }
@@ -92,11 +104,12 @@ button { min-height: 2.75rem; padding: var(--space-2) var(--space-4); box-shadow
 button:hover:not(:disabled) { border-color: var(--accent-600); background: var(--surface-accent); transform: translateY(-1px); }
 button:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
 button[aria-pressed='true'] { border-color: var(--accent-700); background: var(--surface-strong); }
-button.primary { border-color: var(--accent-700); background: linear-gradient(180deg, var(--accent-500), var(--accent-600)); color: var(--on-primary); }
-button.primary:hover:not(:disabled) { background: linear-gradient(180deg, var(--accent-600), var(--accent-700)); }
+button.primary { border-color: var(--accent-700); background: linear-gradient(180deg, var(--primary-start), var(--primary-end)); color: var(--on-primary); }
+button.primary:hover:not(:disabled) { background: linear-gradient(180deg, var(--primary-end), var(--accent-700)); }
 button.danger { border-color: var(--danger); background: var(--danger-surface); color: var(--danger); }
 button:disabled, input:disabled, select:disabled, textarea:disabled { border-color: var(--border); background: var(--surface-accent); color: var(--ink-muted); cursor: not-allowed; }
-:focus-visible { outline: none; box-shadow: var(--focus-ring) !important; }
+/* The ring is a shadow, which forced colors remove; the transparent outline then shows instead. */
+:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: var(--focus-ring) !important; }
 a { color: var(--accent-700); text-decoration-thickness: .1em; text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: .16em; }
 h1, h2, h3 { margin: 0; font-family: var(--font-display); line-height: 1.15; }

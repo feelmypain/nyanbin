@@ -84,6 +84,8 @@ export type ParsedEnvelope = {
   ciphertext: Uint8Array<ArrayBuffer>
 }
 
+export type EnvelopeHeader = Omit<ParsedEnvelope, 'ciphertext'>
+
 export type EncryptOptions = {
   id: string
   lifecycle: Lifecycle
@@ -194,6 +196,28 @@ export function decodeBase64Url(value: string, options: { length?: number; label
   return output
 }
 
+/**
+ * Checks `value` exactly as decodeBase64Url does, failing with the same code
+ * and message, but without decoding it. Returns the decoded length in bytes.
+ */
+export function validateBase64Url(value: string, options: { length?: number; label?: string } = {}): number {
+  const label = options.label ?? 'value'
+  if (typeof value !== 'string' || value.length % 4 === 1 || !/^[A-Za-z0-9_-]*$/.test(value)) {
+    fail('INVALID_BASE64URL', `${label} must be canonical unpadded base64url`)
+  }
+  // Only the last character of a two- or three-character tail has unused low
+  // bits: four of them after two characters, two after three.
+  const tail = value.length % 4
+  if (tail !== 0 && (BASE64URL_VALUES[value.charCodeAt(value.length - 1)]! & (tail === 2 ? 15 : 3)) !== 0) {
+    fail('INVALID_BASE64URL', `${label} has non-zero trailing bits`)
+  }
+  const length = Math.floor((value.length * 3) / 4)
+  if (options.length !== undefined && length !== options.length) {
+    fail('INVALID_BASE64URL', `${label} must decode to ${options.length} bytes`)
+  }
+  return length
+}
+
 export function validateId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !ID_PATTERN.test(id)) fail('INVALID_ID', `note id must be ${ID_LENGTH} base62 characters`)
 }
@@ -264,8 +288,9 @@ export function validatePayload(value: unknown): asserts value is PrivatePayload
     validateMimeType(file.type)
     if (!Number.isSafeInteger(file.size) || (file.size as number) < 0) fail('INVALID_PAYLOAD', 'private file size is invalid')
     if (typeof file.data !== 'string') fail('INVALID_PAYLOAD', 'private file data is invalid')
-    const bytes = decodeBase64Url(file.data, { label: `data for ${file.name}` })
-    if (bytes.length !== file.size) fail('INVALID_PAYLOAD', `private file size does not match data for ${file.name}`)
+    // The size follows from the canonical length; decoding is left to whoever needs the bytes.
+    const length = validateBase64Url(file.data, { label: `data for ${file.name}` })
+    if (length !== file.size) fail('INVALID_PAYLOAD', `private file size does not match data for ${file.name}`)
   }
 }
 
@@ -308,19 +333,42 @@ async function importAesKey(preimage: Uint8Array<ArrayBuffer>): Promise<CryptoKe
   return globalThis.crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
 }
 
+// Both key forms take the PBKDF2 output as `factor`, so decryption can reuse
+// one derivation for every candidate key that shares a password.
+//
 // Password-protected notes are keyed by the password alone, so bare links (no #fragment) can decrypt.
-async function derivePasswordKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  return importAesKey(concatBytes(KEY_DOMAIN_PASSWORD, await passwordFactor(password, salt)))
+function derivePasswordKey(factor: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return importAesKey(concatBytes(KEY_DOMAIN_PASSWORD, factor))
 }
 
-// v1.4.0 envelopes mixed the link secret with the (possibly empty) password; kept so outstanding links decrypt.
-async function deriveSecretKey(secret: Uint8Array<ArrayBuffer>, password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  return importAesKey(concatBytes(KEY_DOMAIN, secret, await passwordFactor(password, salt)))
+// Link-secret notes mix the secret with the factor of an empty password. v1.4.0
+// mixed in the note password instead; kept so outstanding links decrypt.
+function deriveSecretKey(secret: Uint8Array<ArrayBuffer>, factor: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return importAesKey(concatBytes(KEY_DOMAIN, secret, factor))
 }
 
 export function parseEnvelope(envelope: string): ParsedEnvelope {
   const bytes = decodeBase64Url(envelope, { label: 'envelope' })
   if (bytes.length < ENVELOPE_HEADER_BYTES + AES_GCM_TAG_BYTES) fail('INVALID_ENVELOPE', 'encrypted envelope is too short')
+  return { ...parseHeader(bytes), ciphertext: bytes.slice(ENVELOPE_HEADER_BYTES) }
+}
+
+// 100 characters are 25 whole groups, 75 bytes: the 73-byte header and two more.
+// Any envelope that passes the length check is at least 119 characters long.
+const HEADER_CHARACTERS = 100
+
+/**
+ * Validates a whole envelope as parseEnvelope does, with the same error codes
+ * in the same order, but decodes only the header.
+ */
+export function parseEnvelopeHeader(envelope: string): EnvelopeHeader {
+  const length = validateBase64Url(envelope, { label: 'envelope' })
+  if (length < ENVELOPE_HEADER_BYTES + AES_GCM_TAG_BYTES) fail('INVALID_ENVELOPE', 'encrypted envelope is too short')
+  return parseHeader(decodeBase64Url(envelope.slice(0, HEADER_CHARACTERS), { label: 'envelope' }))
+}
+
+// `bytes` holds at least ENVELOPE_HEADER_BYTES.
+function parseHeader(bytes: Uint8Array<ArrayBuffer>): EnvelopeHeader {
   if (bytes[0] !== PROTOCOL_VERSION) fail('INVALID_ENVELOPE', 'encrypted envelope protocol is unsupported')
   let id: string
   try {
@@ -344,7 +392,6 @@ export function parseEnvelope(envelope: string): ParsedEnvelope {
     lifecycle,
     salt: bytes.slice(45, 61),
     iv: bytes.slice(61, ENVELOPE_HEADER_BYTES),
-    ciphertext: bytes.slice(ENVELOPE_HEADER_BYTES),
   }
 }
 
@@ -358,7 +405,9 @@ export async function encryptPayload(payload: PrivatePayload, options: EncryptOp
   const iv = new Uint8Array(AES_GCM_IV_BYTES)
   globalThis.crypto.getRandomValues(salt)
   globalThis.crypto.getRandomValues(iv)
-  const key = password === '' ? await deriveSecretKey(normalizeSecret(options.secret!), '', salt) : await derivePasswordKey(password, salt)
+  const key = password === ''
+    ? await deriveSecretKey(normalizeSecret(options.secret!), await passwordFactor('', salt))
+    : await derivePasswordKey(await passwordFactor(password, salt))
   const plaintext = encoder.encode(JSON.stringify(payload))
   const ciphertext = new Uint8Array(
     await globalThis.crypto.subtle.encrypt(
@@ -396,10 +445,23 @@ export async function decryptPayload(envelope: string, options: DecryptOptions):
   const password = options.password ?? ''
   const secret = options.secret === undefined ? undefined : normalizeSecret(options.secret)
   if (password === '' && secret === undefined) fail('INVALID_LINK', 'a link secret or password is required to decrypt')
-  const candidates: Promise<CryptoKey>[] = []
-  if (password !== '') candidates.push(derivePasswordKey(password, parsed.salt))
-  // Legacy v1.4.0 path: link secret mixed with the (possibly empty) password.
-  if (secret !== undefined) candidates.push(deriveSecretKey(secret, password, parsed.salt))
+  // Each PBKDF2 run costs 600,000 iterations, so keys are derived one at a time
+  // and only after the previous candidate failed, and a factor is never derived twice.
+  const factors = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+  const factor = (value: string) => {
+    let derived = factors.get(value)
+    if (derived === undefined) factors.set(value, (derived = passwordFactor(value, parsed.salt)))
+    return derived
+  }
+  const candidates: Array<() => Promise<CryptoKey>> = []
+  // A password note: the password alone.
+  if (password !== '') candidates.push(async () => derivePasswordKey(await factor(password)))
+  if (secret !== undefined) {
+    // A link-secret note, or with a password a v1.4.0 note that mixed both.
+    candidates.push(async () => deriveSecretKey(secret, await factor(password)))
+    // A link-secret note opened with a password it never had, typed or autofilled.
+    if (password !== '') candidates.push(async () => deriveSecretKey(secret, await factor('')))
+  }
   let plaintext: ArrayBuffer | undefined
   let lastCause: unknown
   for (const candidate of candidates) {
@@ -411,7 +473,7 @@ export async function decryptPayload(envelope: string, options: DecryptOptions):
           additionalData: canonicalAad(parsed.id, parsed.lifecycle),
           tagLength: AES_GCM_TAG_BYTES * 8,
         },
-        await candidate,
+        await candidate(),
         parsed.ciphertext
       )
       break

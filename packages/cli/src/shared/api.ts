@@ -3,7 +3,7 @@ import {
   NyanbinError,
   PROTOCOL_VERSION,
   decodeBase64Url,
-  parseEnvelope,
+  parseEnvelopeHeader,
   validateDeleteTokenHash,
   validateId,
   validateLifecycle,
@@ -262,7 +262,8 @@ async function commit(client: Readonly<ClientOptions>, id: string, request: Crea
   if (!Object.keys(request).every((key) => key === 'protocol' || key === 'envelope' || key === 'lifecycle' || key === 'deleteTokenHash' || key === 'passwordProtected')) {
     throw new NyanbinError('INVALID_ENVELOPE', 'create request contains unknown fields')
   }
-  const header = parseEnvelope(request.envelope)
+  // Only the header is compared; the whole envelope is still checked as canonical base64url.
+  const header = parseEnvelopeHeader(request.envelope)
   if (
     header.id !== id ||
     header.lifecycle.expiresAt !== request.lifecycle.expiresAt ||
@@ -305,7 +306,8 @@ async function reveal(client: Readonly<ClientOptions>, id: string): Promise<Reve
   requireKeys(data, ['protocol', 'envelope'])
   validateProtocol(data.protocol)
   validateString(data.envelope, 'envelope')
-  const header = parseEnvelope(data.envelope)
+  // decryptPayload decodes the whole envelope later; here the header is enough.
+  const header = parseEnvelopeHeader(data.envelope)
   if (header.id !== id) throw new NyanbinError('INVALID_ENVELOPE', 'revealed envelope does not match note id')
   return { protocol: PROTOCOL_VERSION, envelope: data.envelope }
 }

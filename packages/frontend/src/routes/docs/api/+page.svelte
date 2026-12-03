@@ -17,7 +17,7 @@
 				<thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 				<tbody>
 					{#each doc.rows as row}
-						<tr><td class="mono" style:padding-inline-start={row.depth ? `calc(var(--space-4) + ${row.depth} * 1.25rem)` : undefined}>{row.name}</td><td class="mono">{row.type}</td><td>{row.required ? 'yes' : 'no'}</td><td>{@render inlineCode(row.description)}</td></tr>
+						<tr><td class="mono">{#each { length: row.depth }}<span class="indent"></span>{/each}{row.name}</td><td class="mono">{row.type}</td><td>{row.required ? 'yes' : 'no'}</td><td>{@render inlineCode(row.description)}</td></tr>
 					{/each}
 				</tbody>
 			</table>
@@ -25,7 +25,8 @@
 	{/if}
 {/snippet}
 
-<article class="panel">
+<!-- The reference is written in English only, whatever the interface language. -->
+<article class="panel" lang="en" dir="ltr">
 	<span class="eyebrow">{apiInfo.title} · protocol {apiInfo.version}</span>
 	<h1>API reference</h1>
 	<p class="lead">{apiInfo.summary}</p>
@@ -128,6 +129,8 @@
 	thead th { background: var(--surface-accent); }
 	tbody tr:last-child td { border-bottom: 0; }
 	.mono { font-family: var(--font-mono); white-space: nowrap; }
+	/* One step per nesting level. A prerendered style attribute would be refused by the page CSP. */
+	.indent { display: inline-block; width: 1.25rem; }
 	.status { font-family: var(--font-mono); color: var(--accent-700); }
 	.response { margin-top: var(--space-3); }
 	.response details { margin-top: var(--space-2); padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-sm); }

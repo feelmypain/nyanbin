@@ -24,7 +24,14 @@ export default {
 		},
 		adapter: adapter({
 			fallback: 'index.html',
+			// Brotli and gzip copies next to each file, for servers that serve them as they are.
+			precompress: true,
 		}),
+		paths: {
+			// Root-relative asset URLs, as the SPA fallback already uses: a prerendered page then
+			// still works when served under another path, such as with a trailing slash.
+			relative: false,
+		},
 		prerender: {
 			// The API only exists at runtime; prerendered pages may link to it.
 			handleHttpError: ({ path, message }) => {

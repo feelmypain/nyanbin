@@ -7,11 +7,13 @@
 		"show_password": "顯示密碼",
 		"hide_password": "隱藏密碼",
 		"retry": "再試一次",
+		"retry_when": "請在{when}再試一次。",
+		"retry_later": "請稍後再試一次。",
 		"working": "處理中…"
 	},
 	"nav": {
 		"label": "主要導覽列",
-		"home": "Nyanbin 首頁",
+		"home": "{brand} 首頁",
 		"about": "關於",
 		"skip": "跳至主要內容"
 	},
@@ -73,11 +75,11 @@
 		"read_cap": "限制查看次數",
 		"read_cap_help": "只允許查看一次時，內容即為閱後即焚。每次查看都會在本機解密前先扣除次數。",
 		"max_reads": "最多查看次數",
-		"password_toggle": "要求第二重密碼",
+		"password_toggle": "使用密碼保護",
 		"password_help": "連結不攜帶金鑰：只有此密碼才能解密筆記。請另行分享。",
 		"how_title": "密封信封的運作方式",
 		"how_body": "Nyanbin 會先配發 ID 與確切的存續期限，再於本機使用 AES-256-GCM 加密，將公開規則綁定為驗證資料後才上傳。任何取得完整連結與密碼的人都能查看內容。",
-		"files_count": "個附件",
+		"files_count": "{count, plural, other {# 個附件}}",
 		"envelope_size": "加密信封：{bytes}",
 		"limit": "伺服器信封上限：{bytes}",
 		"over_limit": "超出 {overage}。占用最多的是：{name}。",
@@ -98,13 +100,17 @@
 			"too_large_detail": "加密信封超出伺服器上限 {overage}。占用最多的是：{name}。",
 			"network": "無法連上伺服器。草稿仍保留在這裡，請再試一次。",
 			"failed": "無法建立內容。草稿尚未清除。",
-			"password": "請輸入非空白的第二重密碼。",
+			"rate_limited": "您的網路已達到此站台建立新內容的上限。草稿仍保留在這裡。{retry}",
+			"storage_pressure": "此站台的儲存空間即將用盡。請改用較小的內容，或稍後再試一次。草稿仍保留在這裡。",
+			"writes_disabled": "管理者已暫停在此站台建立新內容。草稿仍保留在這裡，請稍後再試一次。",
+			"unavailable": "此站台暫時無法使用。草稿仍保留在這裡，請稍後再試一次。",
+			"password": "請輸入用來保護內容的密碼。",
 			"file_name": "附件名稱無效。請重新命名檔案後再加入。",
 			"duplicate_files": "附件名稱不得重複。請移除或重新命名重複的「{name}」。"
 		},
 		"page_title": "建立加密內容",
 		"meta_description": "透過會到期的私密連結，分享加密文字與附件。",
-		"password_required": "請輸入第二重密碼，或關閉此選項。",
+		"password_required": "請輸入密碼，或關閉密碼保護。",
 		"loading_instance": "正在載入此站台的限制與功能…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "伺服器已不再提供此加密信封。",
 		"create_another": "建立另一則內容",
 		"short_summary": "短連結",
-		"short_help": "為這則內容產生精簡的 /s/ 代碼。僅在設定第二重密碼時可用，因為短代碼可能被猜中，唯有密碼能讓內容保持密封。",
+		"short_help": "為這則內容產生精簡的 /s/ 代碼。僅適用於受密碼保護的內容，因為短代碼可能被猜中，唯有密碼能讓內容保持密封。",
 		"short_create": "建立短連結",
-		"short_failed": "無法建立短連結。伺服器可能無法使用，或已達上限。",
+		"short_failed": "無法建立短連結。伺服器可能無法使用，請稍後再試一次。",
+		"short_rate_limited": "無法建立短連結，因為您的網路送出的請求過多。{retry}",
 		"short_link": "短連結（不含金鑰）"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "查看時會先扣除一次次數，再由此瀏覽器解密。即使密碼錯誤、連結損毀或分頁關閉，該次數仍可能已被用掉。",
 		"expires": "到期時間",
 		"remaining": "剩餘查看次數",
-		"password_optional": "第二重密碼（若傳送者有設定）",
-		"password_help": "若傳送者未設定密碼，請留白。",
+		"password_optional": "傳送者是否也給了您密碼？",
+		"password_help": "只有部分舊連結還需要密碼。如果傳送者沒有給您密碼，請留白。",
 		"password_required_label": "密碼",
 		"password_required_help": "此筆記已用密碼封存。請輸入密碼以解密。",
 		"password_shared_help": "此連結不含任何金鑰。只有寄件者另行分享的密碼才能解密筆記。",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "無法驗證信封。此次查看次數已使用；請向傳送者確認密碼或完整連結。",
 			"consumed": "此內容已無法查看。內容可能已到期、遭到撤銷，或已達查看次數上限。",
 			"network": "查看時發生網路錯誤。伺服器可能已使用一次查看次數；若內容只能查看一次，請先詢問傳送者再重試。",
+			"rate_limited": "目前來自您網路的請求過多，未使用任何查看次數。{retry}",
 			"reveal_consumed": "查看失敗，且可能已使用一次次數。請先確認是否仍可查看，再決定是否重試。",
 			"password_required": "請輸入密碼以解密此筆記。"
 		}

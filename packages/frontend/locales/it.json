@@ -7,11 +7,13 @@
 		"show_password": "Mostra password",
 		"hide_password": "Nascondi password",
 		"retry": "Riprova",
+		"retry_when": "Riprova {when}.",
+		"retry_later": "Riprova più tardi.",
 		"working": "Operazione in corso…"
 	},
 	"nav": {
 		"label": "Navigazione principale",
-		"home": "Pagina iniziale di Nyanbin",
+		"home": "Pagina iniziale di {brand}",
 		"about": "Informazioni",
 		"skip": "Vai al contenuto"
 	},
@@ -45,9 +47,9 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"minutes": "{count, plural, =1 {1 minuto} other {# minuti}}",
-		"hours": "{count, plural, =1 {1 ora} other {# ore}}",
-		"days": "{count, plural, =1 {1 giorno} other {# giorni}}"
+		"minutes": "{count, plural, one {# minuto} many {# di minuti} other {# minuti}}",
+		"hours": "{count, plural, one {# ora} many {# di ore} other {# ore}}",
+		"days": "{count, plural, one {# giorno} many {# di giorni} other {# giorni}}"
 	},
 	"create": {
 		"eyebrow": "Condivisione privata, senza complicazioni",
@@ -73,11 +75,11 @@
 		"read_cap": "Limita il numero di visualizzazioni",
 		"read_cap_help": "Con una sola visualizzazione, la nota si distrugge dopo la lettura. La visualizzazione viene conteggiata prima della decifratura locale.",
 		"max_reads": "Visualizzazioni massime",
-		"password_toggle": "Richiedi una password come secondo fattore",
+		"password_toggle": "Proteggi con una password",
 		"password_help": "Il link resta pulito: solo questa password può decifrare la nota. Condividila separatamente.",
 		"how_title": "Come funziona la busta sigillata",
 		"how_body": "Nyanbin riserva un ID e un ciclo di vita preciso, cifra localmente con AES-256-GCM, vincola i criteri pubblici come dati autenticati e infine carica la busta. Chiunque abbia il link completo e la password può visualizzarla.",
-		"files_count": "allegati",
+		"files_count": "{count, plural, one {# allegato} many {# di allegati} other {# allegati}}",
 		"envelope_size": "Busta cifrata: {bytes}",
 		"limit": "Limite del server per la busta: {bytes}",
 		"over_limit": "Supera il limite di {overage}. Elemento più grande: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "La busta cifrata supera il limite del server di {overage}. Elemento più grande: {name}.",
 			"network": "Impossibile raggiungere il server. La bozza resta qui; riprova.",
 			"failed": "Impossibile creare la nota. La bozza non è stata cancellata.",
-			"password": "Inserisci una password non vuota come secondo fattore.",
+			"rate_limited": "La tua rete ha raggiunto il limite di nuove note di questa istanza. La bozza resta qui. {retry}",
+			"storage_pressure": "Lo spazio di archiviazione di questa istanza è quasi esaurito. Prova con una nota più piccola o riprova più tardi. La bozza resta qui.",
+			"writes_disabled": "Il gestore ha sospeso la creazione di nuove note su questa istanza. La bozza resta qui; riprova più tardi.",
+			"unavailable": "Questa istanza è temporaneamente non disponibile. La bozza resta qui; riprova tra poco.",
+			"password": "Inserisci una password per proteggere la nota.",
 			"file_name": "Il nome di un allegato non è valido. Rinomina il file e aggiungilo di nuovo.",
 			"duplicate_files": "I nomi degli allegati devono essere univoci. Rimuovi o rinomina il duplicato “{name}”."
 		},
 		"page_title": "Crea una nota cifrata",
 		"meta_description": "Condividi note e allegati cifrati tramite un link segreto con scadenza.",
-		"password_required": "Inserisci la password del secondo fattore oppure disattiva l'opzione.",
+		"password_required": "Inserisci una password oppure disattiva la protezione con password.",
 		"loading_instance": "Caricamento dei limiti e delle funzionalità di questa istanza…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "La busta cifrata non è più disponibile sul server.",
 		"create_another": "Crea un'altra nota",
 		"short_summary": "Link breve",
-		"short_help": "Genera un codice /s/ compatto per questa nota. Disponibile solo con la password del secondo fattore, perché i codici brevi sono indovinabili e solo la password tiene la nota sigillata.",
+		"short_help": "Genera un codice /s/ compatto per questa nota. Disponibile solo per le note protette da password, perché i codici brevi sono indovinabili e solo la password tiene la nota sigillata.",
 		"short_create": "Crea link breve",
-		"short_failed": "Impossibile creare il link breve. Il server potrebbe non essere disponibile o il limite è stato raggiunto.",
+		"short_failed": "Impossibile creare il link breve. Il server potrebbe non essere disponibile; riprova più tardi.",
+		"short_rate_limited": "Impossibile creare il link breve: la tua rete ha inviato troppe richieste. {retry}",
 		"short_link": "Link breve (senza segreto)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "La visualizzazione viene conteggiata prima che il browser decifri la nota. Una password errata, un link danneggiato o la chiusura della scheda possono comunque consumarla.",
 		"expires": "Scade",
 		"remaining": "Visualizzazioni rimaste",
-		"password_optional": "Password del secondo fattore, se impostata dal mittente",
-		"password_help": "Lascia vuoto se il mittente non ha impostato una password.",
+		"password_optional": "Il mittente ti ha dato anche una password?",
+		"password_help": "Solo alcuni link meno recenti richiedono anche una password. Lascia vuoto se il mittente non te ne ha data una.",
 		"password_required_label": "Password",
 		"password_required_help": "Questa nota è sigillata con una password. Inseriscila per decifrare.",
 		"password_shared_help": "Questo link non contiene alcun segreto. Solo la password, condivisa separatamente, può decifrare la nota.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "Impossibile autenticare la busta. Questa visualizzazione è già stata consumata; verifica con il mittente la password o il link completo.",
 			"consumed": "La nota non è più disponibile. Potrebbe essere scaduta, revocata o aver raggiunto il limite di visualizzazioni.",
 			"network": "Si è verificato un errore di rete durante la visualizzazione. Il server potrebbe avere già consumato una visualizzazione; prima di riprovare con una nota monouso, chiedi al mittente.",
+			"rate_limited": "Al momento arrivano troppe richieste dalla tua rete. Non è stata consumata alcuna visualizzazione. {retry}",
 			"reveal_consumed": "La visualizzazione non è riuscita e potrebbe essere stata consumata. Verifica la disponibilità prima di riprovare intenzionalmente.",
 			"password_required": "Inserisci la password per decifrare questa nota."
 		}

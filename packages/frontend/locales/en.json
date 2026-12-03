@@ -7,11 +7,13 @@
 		"show_password": "Show password",
 		"hide_password": "Hide password",
 		"retry": "Try again",
+		"retry_when": "Try again {when}.",
+		"retry_later": "Try again later.",
 		"working": "Working…"
 	},
 	"nav": {
 		"label": "Main navigation",
-		"home": "Nyanbin home",
+		"home": "{brand} home",
 		"about": "About",
 		"skip": "Skip to content"
 	},
@@ -73,11 +75,11 @@
 		"read_cap": "Limit the number of reveals",
 		"read_cap_help": "One reveal is burn-after-reading. A reveal is consumed before local decryption.",
 		"max_reads": "Maximum reveals",
-		"password_toggle": "Require a second-factor password",
+		"password_toggle": "Protect with a password",
 		"password_help": "The link stays bare: only this password can decrypt the note. Share it separately.",
 		"how_title": "How the sealed envelope works",
 		"how_body": "Nyanbin reserves an ID and exact lifecycle, encrypts locally with AES-256-GCM, binds that public policy as authenticated data, then uploads. Anyone with the complete link and password can reveal it.",
-		"files_count": "attachments",
+		"files_count": "{count, plural, one {# attachment} other {# attachments}}",
 		"envelope_size": "Encrypted envelope: {bytes}",
 		"limit": "Server envelope limit: {bytes}",
 		"over_limit": "Over by {overage}. Largest contributor: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "The encrypted envelope exceeds the server limit by {overage}. Largest contributor: {name}.",
 			"network": "The server could not be reached. Your draft remains here; please try again.",
 			"failed": "The note could not be created. Your draft has not been cleared.",
-			"password": "Enter a non-empty second-factor password.",
+			"rate_limited": "Your network has reached this instance's limit for new notes. Your draft remains here. {retry}",
+			"storage_pressure": "This instance is nearly out of storage. Try a smaller note, or try again later. Your draft remains here.",
+			"writes_disabled": "The operator has paused new notes on this instance. Your draft remains here; try again later.",
+			"unavailable": "This instance is temporarily unavailable. Your draft remains here; try again in a moment.",
+			"password": "Enter a password to protect the note.",
 			"file_name": "An attachment name is not valid. Rename the file and add it again.",
 			"duplicate_files": "Attachment names must be unique. Remove or rename the duplicate “{name}”."
 		},
 		"page_title": "Create an encrypted note",
 		"meta_description": "Share encrypted notes and attachments with an expiring secret link.",
-		"password_required": "Enter the second-factor password or turn the option off.",
+		"password_required": "Enter a password or turn password protection off.",
 		"loading_instance": "Loading this instance’s limits and capabilities…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "The encrypted envelope is no longer available from the server.",
 		"create_another": "Create another note",
 		"short_summary": "Short link",
-		"short_help": "Mint a compact /s/ code for this note. Available only with a second-factor password, because short codes are guessable and the password keeps the note sealed.",
+		"short_help": "Mint a compact /s/ code for this note. Only password-protected notes can have one, because short codes are guessable and the password keeps the note sealed.",
 		"short_create": "Create short link",
-		"short_failed": "The short link could not be created. The server may be unavailable or rate limited.",
+		"short_failed": "The short link could not be created. The server may be unavailable; try again later.",
+		"short_rate_limited": "The short link could not be created because your network sent too many requests. {retry}",
 		"short_link": "Short link (no secret included)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "Revealing consumes one read before this browser decrypts. A wrong password, damaged link, or closed tab can still spend that read.",
 		"expires": "Expires",
 		"remaining": "Reveals remaining",
-		"password_optional": "Second-factor password, if the sender set one",
-		"password_help": "Leave blank when the sender did not set a password.",
+		"password_optional": "Did the sender also give you a password?",
+		"password_help": "Only some older links need a password as well. Leave this blank unless the sender gave you one.",
 		"password_required_label": "Password",
 		"password_required_help": "This note is sealed with a password. Enter it to decrypt.",
 		"password_shared_help": "This link carries no secret. Only the password, shared separately by the sender, can decrypt the note.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "The envelope could not be authenticated. This reveal was already consumed; check the password or complete link with the sender.",
 			"consumed": "The note is no longer available. It may have expired, been revoked, or reached its reveal limit.",
 			"network": "The network failed while revealing. The server may already have consumed a read; ask the sender before retrying a one-read note.",
+			"rate_limited": "Too many requests from your network right now. No reveal was consumed. {retry}",
 			"reveal_consumed": "The reveal failed after it may have been consumed. Check availability before deliberately trying again.",
 			"password_required": "Enter the password to decrypt this note."
 		}

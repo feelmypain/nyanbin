@@ -7,11 +7,13 @@
 		"show_password": "显示密码",
 		"hide_password": "隐藏密码",
 		"retry": "重试",
+		"retry_when": "请在{when}再试。",
+		"retry_later": "请稍后再试。",
 		"working": "正在处理…"
 	},
 	"nav": {
 		"label": "主导航",
-		"home": "Nyanbin 首页",
+		"home": "{brand} 首页",
 		"about": "关于",
 		"skip": "跳到正文"
 	},
@@ -73,11 +75,11 @@
 		"read_cap": "限制查看次数",
 		"read_cap_help": "只允许查看一次即为阅后即焚。每次查看的次数会在本地解密前扣除。",
 		"max_reads": "最多查看次数",
-		"password_toggle": "要求二重验证密码",
+		"password_toggle": "使用密码保护",
 		"password_help": "链接不携带密钥：只有此密码才能解密笔记。请另行分享。",
 		"how_title": "密封封装的工作原理",
 		"how_body": "Nyanbin 会预留 ID 并确定生命周期，在本地使用 AES-256-GCM 加密，将公开策略作为认证数据绑定后再上传。任何拥有完整链接和密码的人都可以查看内容。",
-		"files_count": "个附件",
+		"files_count": "{count, plural, other {# 个附件}}",
 		"envelope_size": "加密封装：{bytes}",
 		"limit": "服务器封装上限：{bytes}",
 		"over_limit": "超出 {overage}。占用最多的是：{name}。",
@@ -98,13 +100,17 @@
 			"too_large_detail": "加密封装超出服务器上限 {overage}。占用最多的是：{name}。",
 			"network": "无法连接服务器。您的草稿仍保留在这里，请重试。",
 			"failed": "无法创建便笺。您的草稿尚未清除。",
-			"password": "请输入非空的二重验证密码。",
+			"rate_limited": "您的网络已达到此实例创建新便笺的上限。您的草稿仍保留在这里。{retry}",
+			"storage_pressure": "此实例的存储空间即将用尽。请尝试较小的便笺，或稍后再试。您的草稿仍保留在这里。",
+			"writes_disabled": "运营者已暂停在此实例上创建新便笺。您的草稿仍保留在这里，请稍后再试。",
+			"unavailable": "此实例暂时不可用。您的草稿仍保留在这里，请稍后再试。",
+			"password": "请输入用于保护便笺的密码。",
 			"file_name": "附件名称无效。请重命名文件后重新添加。",
 			"duplicate_files": "附件名称不能重复。请移除或重命名重复的“{name}”。"
 		},
 		"page_title": "创建加密便笺",
 		"meta_description": "通过会过期的私密链接分享加密便笺和附件。",
-		"password_required": "请输入二重验证密码，或关闭此选项。",
+		"password_required": "请输入密码，或关闭密码保护。",
 		"loading_instance": "正在加载此实例的限制和功能…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "服务器已不再提供此加密封装。",
 		"create_another": "再创建一个便笺",
 		"short_summary": "短链接",
-		"short_help": "为这张便笺生成一个简短的 /s/ 代码。仅在设置了二重验证密码时可用，因为短代码可以被猜出，只有密码能让便笺保持密封。",
+		"short_help": "为这张便笺生成一个简短的 /s/ 代码。仅适用于受密码保护的便笺，因为短代码可以被猜出，只有密码能让便笺保持密封。",
 		"short_create": "创建短链接",
-		"short_failed": "无法创建短链接。服务器可能不可用，或已达到限制。",
+		"short_failed": "无法创建短链接。服务器可能不可用，请稍后再试。",
+		"short_rate_limited": "无法创建短链接，因为您的网络发送的请求过多。{retry}",
 		"short_link": "短链接（不含密钥）"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "查看便笺时，会先扣除一次查看次数，再由此浏览器解密。密码错误、链接损坏或关闭标签页仍可能消耗这次查看机会。",
 		"expires": "到期时间",
 		"remaining": "剩余查看次数",
-		"password_optional": "二重验证密码（若发送者已设置）",
-		"password_help": "若发送者未设置密码，请留空。",
+		"password_optional": "发送者是否也给了您密码？",
+		"password_help": "只有部分旧链接还需要密码。如果发送者没有给您密码，请留空。",
 		"password_required_label": "密码",
 		"password_required_help": "此笔记已用密码封存。输入密码以解密。",
 		"password_shared_help": "此链接不含任何密钥。只有发送者另行分享的密码才能解密笔记。",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "无法验证加密封装。此次查看次数已消耗，请与发送者核对密码或完整链接。",
 			"consumed": "此便笺已不可用。它可能已过期、已被撤销，或已达到查看次数上限。",
 			"network": "查看时网络连接失败。服务器可能已经扣除一次查看次数；若便笺仅能查看一次，请在重试前询问发送者。",
+			"rate_limited": "您的网络当前请求过多。未消耗查看次数。{retry}",
 			"reveal_consumed": "查看失败，且此次查看次数可能已经消耗。请先确认便笺仍可用，再决定是否重试。",
 			"password_required": "请输入密码以解密此笔记。"
 		}

@@ -7,11 +7,13 @@
 		"show_password": "Afficher le mot de passe",
 		"hide_password": "Masquer le mot de passe",
 		"retry": "Réessayer",
+		"retry_when": "Réessayez {when}.",
+		"retry_later": "Réessayez plus tard.",
 		"working": "Traitement en cours…"
 	},
 	"nav": {
 		"label": "Navigation principale",
-		"home": "Accueil de Nyanbin",
+		"home": "Accueil de {brand}",
 		"about": "À propos",
 		"skip": "Aller au contenu"
 	},
@@ -45,9 +47,9 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"minutes": "{count, plural, =1 {1 minute} other {# minutes}}",
-		"hours": "{count, plural, =1 {1 heure} other {# heures}}",
-		"days": "{count, plural, =1 {1 jour} other {# jours}}"
+		"minutes": "{count, plural, one {# minute} many {# de minutes} other {# minutes}}",
+		"hours": "{count, plural, one {# heure} many {# d’heures} other {# heures}}",
+		"days": "{count, plural, one {# jour} many {# de jours} other {# jours}}"
 	},
 	"create": {
 		"eyebrow": "Le partage privé, tout simplement",
@@ -73,11 +75,11 @@
 		"read_cap": "Limiter le nombre d’ouvertures",
 		"read_cap_help": "Une seule ouverture permet une lecture unique. Elle est décomptée avant le déchiffrement local.",
 		"max_reads": "Nombre maximal d’ouvertures",
-		"password_toggle": "Exiger un mot de passe de second facteur",
+		"password_toggle": "Protéger par un mot de passe",
 		"password_help": "Le lien reste nu : seul ce mot de passe peut déchiffrer la note. Partagez-le séparément.",
 		"how_title": "Fonctionnement de l’enveloppe scellée",
 		"how_body": "Nyanbin réserve un identifiant et un cycle de vie précis, chiffre localement avec AES-256-GCM, lie cette politique publique comme données authentifiées, puis envoie le tout. Toute personne disposant du lien complet et du mot de passe peut ouvrir la note.",
-		"files_count": "pièces jointes",
+		"files_count": "{count, plural, one {# pièce jointe} many {# de pièces jointes} other {# pièces jointes}}",
 		"envelope_size": "Enveloppe chiffrée : {bytes}",
 		"limit": "Limite du serveur pour l’enveloppe : {bytes}",
 		"over_limit": "Dépassement de {overage}. Élément principal : {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "L’enveloppe chiffrée dépasse la limite du serveur de {overage}. Élément principal : {name}.",
 			"network": "Impossible de joindre le serveur. Votre brouillon reste ici ; veuillez réessayer.",
 			"failed": "Impossible de créer la note. Votre brouillon a été conservé.",
-			"password": "Saisissez un mot de passe de second facteur non vide.",
+			"rate_limited": "Votre réseau a atteint la limite de nouvelles notes de cette instance. Votre brouillon reste ici. {retry}",
+			"storage_pressure": "L’espace de stockage de cette instance est presque plein. Essayez avec une note plus petite ou réessayez plus tard. Votre brouillon reste ici.",
+			"writes_disabled": "L’opérateur a suspendu la création de nouvelles notes sur cette instance. Votre brouillon reste ici ; réessayez plus tard.",
+			"unavailable": "Cette instance est temporairement indisponible. Votre brouillon reste ici ; réessayez dans un instant.",
+			"password": "Saisissez un mot de passe pour protéger la note.",
 			"file_name": "Le nom d’une pièce jointe n’est pas valide. Renommez le fichier, puis ajoutez-le à nouveau.",
 			"duplicate_files": "Les noms des pièces jointes doivent être uniques. Retirez ou renommez le doublon « {name} »."
 		},
 		"page_title": "Créer une note chiffrée",
 		"meta_description": "Partagez des notes et des pièces jointes chiffrées grâce à un lien secret temporaire.",
-		"password_required": "Saisissez le mot de passe de second facteur ou désactivez cette option.",
+		"password_required": "Saisissez un mot de passe ou désactivez la protection par mot de passe.",
 		"loading_instance": "Chargement des limites et fonctionnalités de cette instance…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "L’enveloppe chiffrée n’est plus disponible sur le serveur.",
 		"create_another": "Créer une autre note",
 		"short_summary": "Lien court",
-		"short_help": "Générez un code /s/ compact pour cette note. Disponible uniquement avec un mot de passe de second facteur, car les codes courts sont devinables et seul le mot de passe garde la note scellée.",
+		"short_help": "Générez un code /s/ compact pour cette note. Disponible uniquement pour les notes protégées par un mot de passe, car les codes courts sont devinables et seul le mot de passe garde la note scellée.",
 		"short_create": "Créer un lien court",
-		"short_failed": "Le lien court n’a pas pu être créé. Le serveur est peut-être indisponible ou la limite atteinte.",
+		"short_failed": "Le lien court n’a pas pu être créé. Le serveur est peut-être indisponible ; réessayez plus tard.",
+		"short_rate_limited": "Le lien court n’a pas pu être créé, car votre réseau a envoyé trop de requêtes. {retry}",
 		"short_link": "Lien court (sans secret)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "L’ouverture est décomptée avant le déchiffrement dans ce navigateur. Un mauvais mot de passe, un lien endommagé ou un onglet fermé peuvent tout de même la consommer.",
 		"expires": "Expiration",
 		"remaining": "Ouvertures restantes",
-		"password_optional": "Mot de passe de second facteur, si l’expéditeur en a défini un",
-		"password_help": "Laissez ce champ vide si l’expéditeur n’a pas défini de mot de passe.",
+		"password_optional": "L’expéditeur vous a-t-il aussi donné un mot de passe ?",
+		"password_help": "Seuls certains anciens liens demandent aussi un mot de passe. Laissez ce champ vide si l’expéditeur ne vous en a pas donné.",
 		"password_required_label": "Mot de passe",
 		"password_required_help": "Cette note est scellée par un mot de passe. Saisissez-le pour déchiffrer.",
 		"password_shared_help": "Ce lien ne contient aucun secret. Seul le mot de passe, partagé séparément par l’expéditeur, peut déchiffrer la note.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "Impossible d’authentifier l’enveloppe. Cette ouverture a déjà été utilisée ; vérifiez le mot de passe ou le lien complet auprès de l’expéditeur.",
 			"consumed": "La note n’est plus disponible. Elle a peut-être expiré, été révoquée ou atteint sa limite d’ouvertures.",
 			"network": "Une erreur réseau s’est produite pendant l’ouverture. Le serveur a peut-être déjà décompté une ouverture ; consultez l’expéditeur avant de réessayer pour une note à lecture unique.",
+			"rate_limited": "Trop de requêtes proviennent de votre réseau en ce moment. Aucune ouverture n’a été utilisée. {retry}",
 			"reveal_consumed": "L’ouverture a échoué alors qu’elle a peut-être été décomptée. Vérifiez la disponibilité avant de réessayer délibérément.",
 			"password_required": "Saisissez le mot de passe pour déchiffrer cette note."
 		}

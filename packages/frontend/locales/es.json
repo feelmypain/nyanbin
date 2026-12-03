@@ -7,11 +7,13 @@
 		"show_password": "Mostrar contraseña",
 		"hide_password": "Ocultar contraseña",
 		"retry": "Intentar de nuevo",
+		"retry_when": "Vuelve a intentarlo {when}.",
+		"retry_later": "Vuelve a intentarlo más tarde.",
 		"working": "Procesando…"
 	},
 	"nav": {
 		"label": "Navegación principal",
-		"home": "Inicio de Nyanbin",
+		"home": "Inicio de {brand}",
 		"about": "Acerca de",
 		"skip": "Ir al contenido"
 	},
@@ -45,9 +47,9 @@
 		"markdown": "Markdown"
 	},
 	"expiry": {
-		"minutes": "{count, plural, =1 {1 minuto} other {# minutos}}",
-		"hours": "{count, plural, =1 {1 hora} other {# horas}}",
-		"days": "{count, plural, =1 {1 día} other {# días}}"
+		"minutes": "{count, plural, one {# minuto} many {# de minutos} other {# minutos}}",
+		"hours": "{count, plural, one {# hora} many {# de horas} other {# horas}}",
+		"days": "{count, plural, one {# día} many {# de días} other {# días}}"
 	},
 	"create": {
 		"eyebrow": "Comparte en privado, sin complicaciones",
@@ -73,11 +75,11 @@
 		"read_cap": "Limitar el número de accesos",
 		"read_cap_help": "Un solo acceso hace que la nota se destruya después de leerla. El acceso se descuenta antes del descifrado local.",
 		"max_reads": "Número máximo de accesos",
-		"password_toggle": "Solicitar una segunda contraseña",
+		"password_toggle": "Proteger con contraseña",
 		"password_help": "El enlace queda limpio: solo esta contraseña puede descifrar la nota. Compártela por separado.",
 		"how_title": "Cómo funciona el sobre sellado",
 		"how_body": "Nyanbin reserva un ID y un ciclo de vida exacto, cifra localmente con AES-256-GCM, vincula esa política pública como datos autenticados y después sube el resultado. Cualquiera que tenga el enlace completo y la contraseña puede abrirlo.",
-		"files_count": "archivos adjuntos",
+		"files_count": "{count, plural, one {# archivo adjunto} many {# de archivos adjuntos} other {# archivos adjuntos}}",
 		"envelope_size": "Sobre cifrado: {bytes}",
 		"limit": "Límite del sobre en el servidor: {bytes}",
 		"over_limit": "Se supera el límite en {overage}. El elemento que más ocupa es: {name}.",
@@ -98,13 +100,17 @@
 			"too_large_detail": "El sobre cifrado supera el límite del servidor en {overage}. El elemento que más ocupa es: {name}.",
 			"network": "No se pudo contactar con el servidor. Tu borrador permanece aquí; inténtalo de nuevo.",
 			"failed": "No se pudo crear la nota. Tu borrador no se ha borrado.",
-			"password": "Introduce una segunda contraseña que no esté vacía.",
+			"rate_limited": "Tu red ha alcanzado el límite de notas nuevas de esta instancia. Tu borrador permanece aquí. {retry}",
+			"storage_pressure": "A esta instancia casi no le queda espacio de almacenamiento. Prueba con una nota más pequeña o vuelve a intentarlo más tarde. Tu borrador permanece aquí.",
+			"writes_disabled": "Quien administra esta instancia ha pausado la creación de notas nuevas. Tu borrador permanece aquí; vuelve a intentarlo más tarde.",
+			"unavailable": "Esta instancia no está disponible temporalmente. Tu borrador permanece aquí; vuelve a intentarlo en un momento.",
+			"password": "Introduce una contraseña para proteger la nota.",
 			"file_name": "El nombre de un archivo adjunto no es válido. Cambia el nombre del archivo y vuelve a añadirlo.",
 			"duplicate_files": "Los nombres de los archivos adjuntos deben ser únicos. Elimina o cambia el nombre del duplicado «{name}»."
 		},
 		"page_title": "Crear una nota cifrada",
 		"meta_description": "Comparte notas y archivos adjuntos cifrados mediante un enlace secreto con caducidad.",
-		"password_required": "Introduce la segunda contraseña o desactiva la opción.",
+		"password_required": "Introduce una contraseña o desactiva la protección con contraseña.",
 		"loading_instance": "Cargando los límites y las funciones de esta instancia…"
 	},
 	"files": {
@@ -137,9 +143,10 @@
 		"revoked_body": "El sobre cifrado ya no está disponible en el servidor.",
 		"create_another": "Crear otra nota",
 		"short_summary": "Enlace corto",
-		"short_help": "Genera un código /s/ compacto para esta nota. Solo está disponible con una segunda contraseña, porque los códigos cortos se pueden adivinar y la contraseña mantiene la nota sellada.",
+		"short_help": "Genera un código /s/ compacto para esta nota. Solo está disponible para notas protegidas con contraseña, porque los códigos cortos se pueden adivinar y la contraseña mantiene la nota sellada.",
 		"short_create": "Crear enlace corto",
-		"short_failed": "No se pudo crear el enlace corto. Puede que el servidor no esté disponible o se haya alcanzado el límite.",
+		"short_failed": "No se pudo crear el enlace corto. Puede que el servidor no esté disponible; vuelve a intentarlo más tarde.",
+		"short_rate_limited": "No se pudo crear el enlace corto porque tu red envió demasiadas solicitudes. {retry}",
 		"short_link": "Enlace corto (sin secreto)"
 	},
 	"show": {
@@ -149,8 +156,8 @@
 		"consume_warning": "Abrir la nota consume un acceso antes de que este navegador la descifre. Una contraseña incorrecta, un enlace dañado o cerrar la pestaña también pueden consumirlo.",
 		"expires": "Caduca",
 		"remaining": "Accesos restantes",
-		"password_optional": "Segunda contraseña, si la estableció quien envió la nota",
-		"password_help": "Déjala en blanco si quien envió la nota no estableció ninguna contraseña.",
+		"password_optional": "¿Quien envió la nota también te dio una contraseña?",
+		"password_help": "Solo algunos enlaces antiguos necesitan además una contraseña. Déjala en blanco salvo que quien envió la nota te haya dado una.",
 		"password_required_label": "Contraseña",
 		"password_required_help": "Esta nota está sellada con una contraseña. Introdúcela para descifrar.",
 		"password_shared_help": "Este enlace no contiene ningún secreto. Solo la contraseña, compartida por separado, puede descifrar la nota.",
@@ -181,6 +188,7 @@
 			"decrypt_consumed": "No se pudo autenticar el sobre. Este acceso ya se consumió; verifica con quien envió la nota la contraseña o el enlace completo.",
 			"consumed": "La nota ya no está disponible. Puede haber caducado, haber sido revocada o haber alcanzado su límite de accesos.",
 			"network": "Se produjo un error de red al abrir la nota. Es posible que el servidor ya haya consumido un acceso; consulta con quien la envió antes de reintentar abrir una nota de un solo acceso.",
+			"rate_limited": "Hay demasiadas solicitudes desde tu red en este momento. No se consumió ningún acceso. {retry}",
 			"reveal_consumed": "La apertura falló después de que el acceso pudiera haberse consumido. Comprueba la disponibilidad antes de volver a intentarlo deliberadamente.",
 			"password_required": "Introduce la contraseña para descifrar esta nota."
 		}

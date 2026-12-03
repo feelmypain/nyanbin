@@ -4,6 +4,59 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Storage occupancy counts what notes cost Valkey.** The meter used to count decoded envelope bytes. Valkey, though, stores each envelope as base64url text, next to the note's other fields, its ledger entries and per-key overhead. On a production Valkey 8.1 the old meter read about two thirds of the memory the notes actually took. Each note now counts its base64url length, rounded up to the allocator's size class, plus 1 KiB. The first meter pass after startup re-measures every stored note, so on upgrade occupancy rises once, by about half. Keep `NYANBIN_STORAGE_BUDGET_BYTES` near 80% of Valkey `maxmemory`. The server now warns at startup when the budget is over 90% of it, or when Valkey has no `maxmemory`. Two limits still count decoded bytes: the 64 KiB line between small and large notes, and `NYANBIN_BUCKET_BYTES_PER_HOUR`.
+- **Request bodies are limited to 16 KiB, except commit's.** Only `PUT /api/notes/{id}` accepts envelopes up to `NYANBIN_MAX_ENVELOPE_BYTES`. Every other request carries a small JSON object, and a larger body is refused with `413 payload_too_large`.
+- **Info and reveal get a larger global ceiling by default.** Unless `NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS` or `NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS` is set, each is now 20 times `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS`, up to 10,000,000. They used to equal it, so a flood from many addresses could lock every recipient out of their notes. To keep the old ceilings, set both variables.
+- **Slow and idle connections are closed.** A connection gets 30 seconds to send each request's headers, so an idle keep-alive connection closes after 30 seconds, and a request body may pause for at most 30 seconds. On shutdown, requests still running get 9 seconds, inside Docker's default 10-second stop timeout. A reverse proxy that keeps idle upstream connections open (nginx `keepalive` in an `upstream` block) should close them sooner; with nginx, set `keepalive_timeout` in that block below 30 seconds.
+- **The container image's files are owned by root.** The service still runs as UID 10001, but it can no longer rewrite its own binary or web client. Nothing writes under `/app` at runtime.
+
+### Fixed
+
+- Behind a trusted proxy, a client could put something other than an address in `X-Forwarded-For`, or bytes that are not visible ASCII, and be counted in the proxy's rate-limit bucket instead of its own. The header is now read from the right, and nothing left of the first untrusted address is parsed. Entries with a port (`203.0.113.9:4444`, `[2001:db8::1]:443`) and empty elements are accepted. IPv4-mapped IPv6 addresses, from the connection or the header, match IPv4 networks in `NYANBIN_TRUSTED_PROXY_CIDRS`. A malformed entry among the trusted hops still falls back to the connecting address.
+- `resolve_hardened` cuts the per-client short-resolve limit to a tenth as well as the global ceiling. It used to tighten only the global ceiling, which throttled everyone while the client enumerating codes kept its full allowance.
+- The enumeration tripwire no longer turns an operator's `resolve_hardened` hold into a ten-minute one. A hold set with `nyanbin-admin switch resolve_hardened on` has no expiry and now stays until it is switched off.
+- A commit now releases up to 10,000 expired notes before it measures occupancy. It used to release at most 1,000, so after a larger mass expiry the instance could answer `507 storage_pressure` while it had room.
+- `nyanbin-admin resync` and the periodic resync correct a note's recorded size when it differs from the note's footprint, as well as adopting notes the ledger lost.
+- `405 method_not_allowed` keeps its `Allow` header. The conversion to the JSON error shape dropped it.
+- The web client's HTML shell and the pages served for clean URLs answer `If-Modified-Since` with `304` and can be served precompressed. The rewrite that serves them dropped the request headers.
+- `NYANBIN_REDIS_PREFIX` also refuses `\`, which escapes in the Valkey key patterns the server scans with.
+- CLI: on Node.js 22.0 to 22.11, which its `engines` field allows, every command failed, because the bundled CommonJS entry point required inquirer, an ES module, at startup. inquirer is now imported only when the attachment prompt is shown.
+- CLI: `open` refuses a password-protected note before revealing it when no password was given, so no read is spent. When decryption fails after the reveal, the error says the read was consumed.
+- CLI: a note keyed by its link secret opens even when a password is passed as well. Links created by v1.4.0, which need both, still open with both.
+- CLI: attachments can be created on Windows. The path is checked first: links and anything but a regular file are refused, and the opened file must have the same volume and file ID as the checked path. Before, Windows refused every attachment because it has no `O_NOFOLLOW`.
+- CLI: on Windows, `open` treats any existing entry, junctions included, as taken. Attachment names containing characters Windows refuses (`"`, `*`, `<`, `>`, `?`, `|`) are saved with `_` in their place.
+- CLI: a file that cannot be saved no longer stops the others. Each failure is reported, and the command exits with a non-zero status after its output is flushed.
+- CLI: `open` without `--all` asks which attachments to save only when standard input and standard error are both terminals. Otherwise, as in a script, it saves every attachment and says so.
+- CLI: `--password-stdin` drops one leading UTF-8 byte order mark, which Windows PowerShell 5.1 adds to text it pipes.
+- Web: on a link that carries its secret, the password field is folded away, because only some v1.4.0 links need a password as well. A password-protected note still asks for its password as a required field. A stray password does no harm.
+- Web: while a page shows a new note's link, which is displayed only once, every navigation away asks first: in-app links, the logo, and the browser's back and forward buttons. Before, only the logo asked. Reloading or closing the tab gets the browser's own prompt.
+- Web: errors on creating a note say what happened: rate limited (with when to try again), storage nearly full, paused by the operator, or temporarily unavailable. A throttled reveal says that no read was used, and the reveal form stays usable.
+- Web: a malformed note address shows the incomplete-link page without a request to the server.
+- Web: copying from the source view keeps its numbers. Number tokens shared the line-number gutter's unselectable class.
+- Web: Markdown and source rendering take linear time. Before, a long note with unclosed brackets, quotes or comments could freeze the tab; a megabyte of unclosed block comments took about a minute. Link text can no longer contain brackets. A link target may contain one level of balanced parentheses, so Wikipedia-style addresses link whole.
+- Web: primary buttons and the file picker keep at least 4.5:1 text contrast in every theme. Focus rings show in forced-colors mode, and the switch is drawn in system colors there.
+- Web: the saved theme applies before the first paint on every page, including the fallback page that serves note links.
+- Web: an attachment whose name is already taken gets a numbered name (`image-2.png`) instead of failing the note, since every pasted screenshot is called `image.png`. Files can be dropped anywhere on the composer page, and a file dropped elsewhere no longer replaces the app.
+- Web: plural forms are complete in every language. Before, some counts rendered as an empty string: 2 to 99 in Arabic, 0 and 2 or more in Polish, 0 in French, and a million in Spanish, French and Italian. Note text, Markdown and the composer take their text direction from their content, and code and links are always left to right. The wording no longer calls the password a second factor.
+- Web: the API reference no longer relies on inline styles, which the page's content security policy refused in the prerendered page. It is marked as English and left to right in every interface language.
+
+### Changed
+
+- CLI: `Saved:` lines and every other status message go to standard error, and the file prompt is drawn there too, so standard output carries only note text. When the server is rate limiting, the error says how long to wait.
+- The server validates an envelope in one table-driven pass over its base64url text and decodes only the 45 header bytes it checks, instead of decoding the whole envelope. The shared JavaScript library gains `validateBase64Url` and `parseEnvelopeHeader` for the same purpose, and `decryptPayload` derives a key only when it tries that key.
+- Web: the display font loads only the alphabets on screen. The main stylesheet shrinks from 159 KB to 19 KB (68 KB to 4.4 KB gzipped). Japanese and Chinese load the full character set in chunks, as characters appear.
+- Web: the build ships Brotli and gzip copies of every file, and the server sends them as they are. Asset URLs are root-relative.
+- Responses smaller than 1 KiB and WOFF fonts are no longer compressed.
+- Connections set `TCP_NODELAY`.
+- Release binaries are built with thin LTO and stripped of symbols.
+- The Docker build runs the web stage once, on the build platform, for every target platform, and keeps the Cargo registry and build output in BuildKit cache mounts.
+- CI and release workflows pin every third-party action to a full commit SHA.
+- Development: the `pressure` service in `docker-compose.dev.yaml` uses a 250,000-byte budget, because a note just over 64 KiB now counts about 99 KB.
+- Docs: the README says that note encryption uses no public-key cryptography, so Shor's algorithm has nothing to attack. `docs/deployment/edge-hardening.md` gains a *Post-quantum TLS* section on X25519MLKEM768 at the edge and the origin. The runbook explains how occupancy relates to Valkey `INFO memory` and how a `resolve_hardened` hold behaves.
+- API reference: `defaults.expiresIn` is described as a suggestion, since reserve requires `expiresIn`. Readers are told to collect the password before revealing a note whose info reports `passwordProtected`. `STABILITY.md` explains that response schemas are closed for the server's own contract tests and must not drive client-side validation that rejects unknown fields.
+
 ## [1.6.1] - 2026-11-10
 
 ### Added

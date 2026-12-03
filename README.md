@@ -101,6 +101,8 @@ Nyanbin v1 is a closed protocol and is not wire-compatible with Cryptgeon or Pri
 
 AES-GCM authenticates the ciphertext and AAD; it does not hide ciphertext length. The fixed v1 password parameters are intentionally bounded for interoperability. A future parameter change requires a new protocol version rather than ambiguous negotiation.
 
+Note encryption uses no public-key cryptography. Every key comes from a random 256-bit link secret or from a password, and AES-256 is a symmetric cipher, so Shor's algorithm has nothing to attack; Grover's algorithm would at best halve the effective key length, leaving 128 bits. What a future quantum computer could break is a recorded classical TLS key exchange, which would expose a share URL or password sent over it. See *Post-quantum TLS* in [`docs/deployment/edge-hardening.md`](./docs/deployment/edge-hardening.md), and share links over a messenger with post-quantum key exchange.
+
 ## Quick start with Docker Compose
 
 Requirements: Docker with the Compose plugin and a local Nyanbin checkout. From the repository root:
@@ -200,7 +202,7 @@ Configuration is by environment variable. Durations are seconds; `expiresAt` val
 | `NYANBIN_BRANDING_LOGO_URL` | empty | Optional header logo. The page's content security policy only loads images from the instance's own origin, so serve the file there; when the image cannot be loaded the built-in logo is shown |
 | `NYANBIN_BRANDING_IMPRINT_URL` | empty | Optional imprint URL |
 
-Both reserve and commit are metered before JSON body decoding with per-client and global Valkey-backed ceilings. IPv6 clients are grouped by the configured prefix so rotating interface identifiers does not mint new buckets. This remains an abuse-control layer, not comprehensive denial-of-service protection. Forwarded client addresses are ignored unless their immediate proxy matches `NYANBIN_TRUSTED_PROXY_CIDRS`; malformed chains fall back to the peer address. List only proxies you operate. Branding values are exposed by `/api/status` and must never contain secrets. Nyanbin does not accept arbitrary operator HTML.
+Both reserve and commit are metered before JSON body decoding with per-client and global Valkey-backed ceilings. IPv6 clients are grouped by the configured prefix so rotating interface identifiers does not mint new buckets. This remains an abuse-control layer, not comprehensive denial-of-service protection. Forwarded client addresses are ignored unless their immediate proxy matches `NYANBIN_TRUSTED_PROXY_CIDRS`; see *Trusted proxy configuration* for how the client is picked from the chain. List only proxies you operate. Branding values are exposed by `/api/status` and must never contain secrets. Nyanbin does not accept arbitrary operator HTML.
 
 ## CLI
 
@@ -216,7 +218,7 @@ export NYANBIN_SERVER=https://paste.example
 nyanbin info
 nyanbin create text 'meet at 10' --expires 2h --max-reads 3
 nyanbin create text '# private' --format markdown --file diagram.png --expires 1d
-nyanbin create file report.pdf photo.jpg --expires 30m --password 'second factor'
+nyanbin create file report.pdf photo.jpg --expires 30m --password 'correct horse'
 nyanbin open 'https://paste.example/note/0123456789abcdefghijklmnopqrstuv#<link-secret>'
 nyanbin delete 'https://paste.example/note/0123456789abcdefghijklmnopqrstuv#<link-secret>' \
   --delete-token '<creator-delete-token>'
@@ -286,7 +288,7 @@ Before exposing an instance:
 1. **Use TLS.** Terminate HTTPS at a maintained reverse proxy; redirect HTTP and configure modern transport policy.
 2. **Keep Valkey private.** Do not publish it to the internet. Use network isolation, authentication/ACLs, and TLS when it crosses a host boundary.
 3. **Set trusted proxies narrowly.** Only enumerate the exact CIDRs that may assert forwarded client IPs. Never trust arbitrary `X-Forwarded-For` input.
-4. **Bound resources.** Set envelope, expiry, read, request-body, Valkey memory, connection, and proxy timeout limits appropriate to the host. Account for JSON/base64 transport overhead above the decoded envelope limit.
+4. **Bound resources.** Set envelope, expiry, read, request-body, Valkey memory, connection, and proxy timeout limits appropriate to the host. Account for JSON/base64 transport overhead above the decoded envelope limit. The app itself closes a connection that takes more than 30 seconds to send its request headers, which also bounds idle keep-alive connections. It ends a request whose body stalls for 30 seconds, and it accepts more than 16 KiB of body only on commit.
 5. **Preserve atomicity.** Multiple app replicas must share the same supported Valkey deployment; do not insert a cache that replays or coalesces reveal requests.
 6. **Do not cache API responses.** In particular, never cache reveal, reserve, commit, delete, or note-info responses at a CDN or reverse proxy.
 7. **Retain security headers.** Do not weaken the application's CSP and related headers or inject third-party scripts, analytics, fonts, operator HTML, or remote runtime assets into cryptographic pages.
@@ -341,7 +343,7 @@ Nyanbin meters every API operation in Valkey using fixed windows with **per-oper
 | `NYANBIN_RATE_LIMIT_REVEAL_REQUESTS` | `60` | Reveal attempts per client bucket and window |
 | `NYANBIN_RATE_LIMIT_INFO_REQUESTS` | `120` | Note-info requests per client bucket and window |
 | `NYANBIN_RATE_LIMIT_DELETE_REQUESTS` | `30` | Delete attempts per client bucket and window |
-| `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` | `600` | Global per-operation ceiling per window across all clients |
+| `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` | `600` | Global per-operation ceiling per window across all clients. Info and reveal default to 20 times this value (capped at 10,000,000): reads are cheap, and a ceiling sized for writes would let a flood from many addresses lock every recipient out |
 | `NYANBIN_RATE_LIMIT_GLOBAL_<OP>_REQUESTS` | unset | Optional per-operation global override; `<OP>` is one of `RESERVE`, `COMMIT`, `REVEAL`, `INFO`, `DELETE`, `SHORT_CREATE`, `SHORT_RESOLVE` |
 
 There is no idempotency-key mechanism, by design: reserve is non-idempotent but a lost reserve response is harmless (the unused reservation expires), and a duplicate commit fails safely with `409 reservation_mismatch`.
@@ -360,15 +362,17 @@ Because Valkey runs with `noeviction`, the app brownouts writes before memory pr
 | ≥ 90% | Commits with a decoded envelope over 65,536 bytes are refused with `507 storage_pressure`; small notes still work |
 | ≥ 98% | All commits are refused with `507 storage_pressure` |
 
-Occupancy is the sum of the envelope bytes of the notes that are still stored. A note stops counting when it is deleted, revoked, read for the last time, or expires: every commit first releases the notes whose expiry has passed, so a full instance accepts writes again as soon as enough of them have expired.
+Occupancy estimates the memory that stored notes take in Valkey. Each note counts its envelope as stored, which is base64url text of about 4/3 of the decoded size, rounded up to the allocator's size class. It adds 1 KiB for the note's other fields, its key, and its ledger entries. A note stops counting when it is deleted, revoked, read for the last time, or expires: every commit first releases the notes whose expiry has passed, so a full instance accepts writes again as soon as enough of them have expired.
 
-Independently, each client bucket may store at most `NYANBIN_BUCKET_BYTES_PER_HOUR` envelope bytes per hour; overflow returns `429 rate_limited` with `Retry-After` pointing at the hour boundary.
+Set the budget to about 80% of Valkey's `maxmemory`. Rate-limit counters, reservations, and allocator slack need the rest, and Valkey's `noeviction` limit would otherwise refuse writes before the brownout begins. The server warns at startup when the budget is over 90% of `maxmemory`, or when Valkey has no `maxmemory` at all.
+
+Independently, each client bucket may store at most `NYANBIN_BUCKET_BYTES_PER_HOUR` decoded envelope bytes per hour; overflow returns `429 rate_limited` with `Retry-After` pointing at the hour boundary.
 
 | Variable | Default | Purpose |
 | --- | ---: | --- |
 | `NYANBIN_STORAGE_BUDGET_BYTES` | `134217728` | Storage budget the occupancy guard measures against; `0` disables the guard |
 | `NYANBIN_BUCKET_BYTES_PER_HOUR` | `67108864` | Hourly per-client stored-byte quota; `0` disables |
-| `NYANBIN_STORAGE_METER_RESYNC_SECONDS` | `3600` | How often the occupancy meter is reconciled against the stored notes; a safety net, since expiry is released on every commit |
+| `NYANBIN_STORAGE_METER_RESYNC_SECONDS` | `3600` | How often the occupancy meter is re-summed from its ledger; a safety net, since expiry is released on every commit. The full pass over every stored note runs at startup and on `nyanbin-admin resync` |
 
 ### Kill switches and operator tooling
 
@@ -379,13 +383,15 @@ Operators can flip behavior at runtime through Valkey-backed switches — no red
 | `writes_off` | Reserve and commit return `503 writes_disabled` |
 | `writes_small_only` | Commits with large envelopes return `507 storage_pressure`; small notes still work |
 | `short_off` | Short-code creation and resolution return `503 short_disabled` |
-| `resolve_hardened` | Applies a much tighter global ceiling to short-code resolution |
+| `resolve_hardened` | Cuts short-code resolution to a tenth of its per-client and global limits. A surge of misses arms it for ten minutes on its own; set with `nyanbin-admin`, it stays on until switched off, and the automatic arming never replaces it |
 
-The `nyanbin-admin` CLI ships inside the app container and is invoked with `docker exec`: `revoke <id> --yes` deletes a note without its delete token, `switch <name> on|off` toggles the switches above, `block <bucket>` bans a pseudonymous client bucket, `unblock <bucket>` lifts the ban, `stats` prints the aggregate counters, and `resync` recomputes the storage meter immediately.
+The `nyanbin-admin` CLI ships inside the app container and is invoked with `docker exec`: `revoke <id> --yes` deletes a note without its delete token, `switch <name> on|off` toggles the switches above, `block <bucket>` bans a pseudonymous client bucket, `unblock <bucket>` lifts the ban, `stats` prints the aggregate counters, and `resync` re-measures every stored note and recomputes the storage meter immediately.
 
 ### Trusted proxy configuration
 
-`NYANBIN_TRUSTED_PROXY_CIDRS` must enumerate **only** the reverse proxy that actually fronts the app (for a same-host nginx, its loopback or container-network address). Anything broader lets an attacker spoof `X-Forwarded-For`, impersonate other clients' rate-limit buckets, and launder abuse through fabricated addresses. When the header chain is malformed or the peer is untrusted, the app falls back to the socket peer address — this is the fail-closed choice, not a bug.
+`NYANBIN_TRUSTED_PROXY_CIDRS` must enumerate **only** the reverse proxy that actually fronts the app (for a same-host nginx, its loopback or container-network address). Anything broader lets an attacker spoof `X-Forwarded-For`, impersonate other clients' rate-limit buckets, and launder abuse through fabricated addresses.
+
+When the peer is trusted, the app reads `X-Forwarded-For` from the right, the end your proxies append to, and takes the first address outside the trusted CIDRs as the client. Entries left of that address came from the client and are never parsed, so junk there cannot move a request to another bucket. Entries may carry a port (`203.0.113.7:51234`, `[2001:db8::7]:443`), and IPv4-mapped IPv6 addresses match IPv4 CIDRs. When the peer is untrusted, or an entry among the trusted hops is malformed, the app uses the socket peer address. This is the fail-closed choice, not a bug.
 
 ### Privacy-safe logging
 

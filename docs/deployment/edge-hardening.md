@@ -121,6 +121,28 @@ Notes:
 - Do not add response caching, request coalescing, or retry-on-error for `/api/` — reveal consumes a read and must reach the app exactly as sent.
 - Truncate note paths in access logs so a log leak cannot enumerate note IDs, e.g. with a mapped log variable that cuts `/api/notes/<id>…` down to `/api/notes/…`.
 
+## Post-quantum TLS
+
+Note contents never depend on public-key cryptography (see *Cryptography and wire format* in the README), but share URLs and passwords cross TLS. A future quantum computer could break a classical key exchange (X25519, P-256) recorded today. That would expose any link or password sent in the session, and with it any note that still exists by then. The hybrid group X25519MLKEM768 closes that gap, and current browsers already offer it.
+
+- **Edge.** Cloudflare negotiates X25519MLKEM768 with browsers that offer it, and can use it toward an origin that supports it.
+- **Origin.** nginx gets the group from OpenSSL 3.5 or later, whose default group list already prefers it. The simplest configuration therefore sets no `ssl_ecdh_curve` at all. If you list groups, put the hybrid one first:
+
+  ```nginx
+  ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+  ```
+
+  A classical-only list such as `ssl_ecdh_curve X25519:prime256v1;` switches it off. nginx takes the setting from the default server of each `listen` address, not from the virtual host that SNI later selects, because the key exchange happens first. Put it in the `http` block or the default server, and remove copies elsewhere that would mislead the next reader.
+- **Verify.** Run this with OpenSSL 3.5 or later; Chrome's DevTools Security panel shows the same group for the edge:
+
+  ```sh
+  openssl s_client -connect origin.example.com:443 -servername example.com \
+    -groups X25519MLKEM768 </dev/null 2>&1 | grep -i 'negotiated'
+  ```
+
+  It prints `Negotiated TLS1.3 group: X25519MLKEM768`. With Authenticated Origin Pulls on, nginx still refuses the request afterwards for want of a client certificate, but the key exchange has completed by then. Point the same command at the public hostname to check the edge.
+- **Sharing.** A link sent over a channel without a post-quantum key exchange has the same exposure. Prefer a messenger that has one, and burn-after-reading notes, which are gone long before such an attack could matter.
+
 ## Firewall
 
 Accept 443 only from the published Cloudflare IP ranges and drop everything else, so the origin cannot even be handshaken by scanners:

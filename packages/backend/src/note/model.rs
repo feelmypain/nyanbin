@@ -181,19 +181,32 @@ pub fn validate_commit(id: &str, request: &CommitRequest, config: &Config) -> Re
     validate_envelope(id, request, config)
 }
 
+/// Base64url characters that encode the envelope header fields the server
+/// checks: version, id, expiry, and read limit (45 bytes).
+const CHECKED_HEADER_CHARS: usize = 60;
+
+/// The envelope is validated without decoding it: it can be many megabytes,
+/// and only its first 45 bytes mean anything to the server. A scan proves
+/// the whole string is canonical unpadded base64url, which fixes the decoded
+/// length, then only the header is decoded.
 fn validate_envelope(id: &str, request: &CommitRequest, config: &Config) -> Result<(), ApiError> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(request.envelope.as_bytes())
+    let encoded = request.envelope.as_bytes();
+    if !is_canonical_base64url(encoded) {
+        return Err(invalid_envelope());
+    }
+    let length = decoded_len(encoded.len() as u64);
+    if length < MIN_ENVELOPE_BYTES as u64 {
+        return Err(invalid_envelope());
+    }
+    let header = URL_SAFE_NO_PAD
+        .decode(&encoded[..CHECKED_HEADER_CHARS])
         .map_err(|_| invalid_envelope())?;
-    if bytes.len() < MIN_ENVELOPE_BYTES {
+    if header[0] != PROTOCOL_VERSION || &header[1..33] != id.as_bytes() {
         return Err(invalid_envelope());
     }
-    if bytes[0] != PROTOCOL_VERSION || &bytes[1..33] != id.as_bytes() {
-        return Err(invalid_envelope());
-    }
-    let expires_at = u64::from_be_bytes(bytes[33..41].try_into().map_err(|_| invalid_envelope())?);
+    let expires_at = u64::from_be_bytes(header[33..41].try_into().map_err(|_| invalid_envelope())?);
     let encoded_reads =
-        u32::from_be_bytes(bytes[41..45].try_into().map_err(|_| invalid_envelope())?);
+        u32::from_be_bytes(header[41..45].try_into().map_err(|_| invalid_envelope())?);
     let max_reads = (encoded_reads != 0).then_some(encoded_reads);
     if expires_at != request.lifecycle.expires_at || max_reads != request.lifecycle.max_reads {
         return Err(ApiError::new(
@@ -202,10 +215,45 @@ fn validate_envelope(id: &str, request: &CommitRequest, config: &Config) -> Resu
             "Envelope header does not match the reserved lifecycle",
         ));
     }
-    if bytes.len() > config.max_envelope_bytes {
+    if length > config.max_envelope_bytes as u64 {
         return Err(ApiError::payload_too_large());
     }
     Ok(())
+}
+
+/// Decoded size of canonical unpadded base64url text of this length.
+pub fn decoded_len(encoded_chars: u64) -> u64 {
+    encoded_chars / 4 * 3 + (encoded_chars % 4).saturating_sub(1)
+}
+
+/// Value of each byte in the base64url alphabet; 0xff marks the others.
+const BASE64URL_VALUES: [u8; 256] = {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut values = [u8::MAX; 256];
+    let mut index = 0;
+    while index < alphabet.len() {
+        values[alphabet[index] as usize] = index as u8;
+        index += 1;
+    }
+    values
+};
+
+/// True when `encoded` is unpadded base64url that decodes and re-encodes to
+/// itself: alphabet characters only, no length that leaves a lone character,
+/// and zero bits in whatever the last character carries past the data.
+fn is_canonical_base64url(encoded: &[u8]) -> bool {
+    let unused_bits = match encoded.len() % 4 {
+        0 => 0,
+        2 => 4,
+        3 => 2,
+        _ => return false,
+    };
+    encoded
+        .iter()
+        .all(|&byte| BASE64URL_VALUES[byte as usize] != u8::MAX)
+        && encoded
+            .last()
+            .is_none_or(|&last| BASE64URL_VALUES[last as usize] & ((1 << unused_bits) - 1) == 0)
 }
 
 fn invalid_envelope() -> ApiError {
@@ -364,6 +412,39 @@ mod tests {
         assert_eq!(normalize_max_reads(Some(0), Some(1), 100).unwrap(), None);
         assert_eq!(normalize_max_reads(None, Some(1), 100).unwrap(), Some(1));
         assert!(normalize_max_reads(Some(101), Some(1), 100).is_err());
+    }
+
+    #[test]
+    fn canonical_scan_agrees_with_the_decoder() {
+        // Every string of one to three symbols, alone and after a full group,
+        // covers each length class and every trailing-bit pattern.
+        let symbols = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=+ \xff";
+        let mut tails: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut previous = tails.clone();
+        for _ in 0..3 {
+            previous = previous
+                .iter()
+                .flat_map(|tail| {
+                    symbols
+                        .iter()
+                        .map(move |&symbol| [tail.as_slice(), &[symbol]].concat())
+                })
+                .collect();
+            tails.extend(previous.iter().cloned());
+        }
+        for tail in &tails {
+            for encoded in [tail.clone(), [b"AAAA".as_slice(), tail].concat()] {
+                let decoded = URL_SAFE_NO_PAD.decode(&encoded);
+                assert_eq!(
+                    is_canonical_base64url(&encoded),
+                    decoded.is_ok(),
+                    "{encoded:?}"
+                );
+                if let Ok(bytes) = decoded {
+                    assert_eq!(decoded_len(encoded.len() as u64), bytes.len() as u64);
+                }
+            }
+        }
     }
 
     #[test]

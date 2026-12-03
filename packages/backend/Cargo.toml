@@ -21,6 +21,8 @@ path = "src/bin/nyanbin-admin.rs"
 [dependencies]
 axum = { version = "0.8", features = ["json"] }
 base64 = "0.22"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server-graceful", "tokio"] }
 ipnet = "2"
 redis = { version = "1", features = ["aio", "connection-manager", "tokio-native-tls-comp"] }
 ring = "0.17"
@@ -29,4 +31,9 @@ serde_json = "1"
 url = "2"
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
-tower-http = { version = "0.6", features = ["compression-full", "fs"] }
+tower-http = { version = "0.6", features = ["compression-full", "fs", "timeout"] }
+tower-service = "0.3"
+
+[profile.release]
+lto = "thin"
+strip = true

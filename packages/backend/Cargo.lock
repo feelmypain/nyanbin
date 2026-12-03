@@ -781,6 +781,8 @@ version = "1.6.1"
 dependencies = [
  "axum",
  "base64",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "redis",
  "ring",
@@ -789,6 +791,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tower-http",
+ "tower-service",
  "url",
 ]
 

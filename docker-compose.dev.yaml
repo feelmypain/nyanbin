@@ -102,7 +102,8 @@ services:
     environment:
       NYANBIN_REDIS_URL: redis://valkey:6379/
       NYANBIN_REDIS_PREFIX: "nyanbin:pressure:"
-      NYANBIN_STORAGE_BUDGET_BYTES: 100000
+      # Room for one note above the 64 KiB small-note line (~99 KB stored) next to others.
+      NYANBIN_STORAGE_BUDGET_BYTES: 250000
       NYANBIN_BUCKET_BYTES_PER_HOUR: 0
       NYANBIN_RATE_LIMIT_REQUESTS: 10000
       NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS: 100000

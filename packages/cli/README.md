@@ -23,14 +23,14 @@ nyanbin create text 'hello'
 nyanbin create text '# hello' --format markdown --expires 1h --max-reads 3
 nyanbin create text 'attached' --file photo.png --file notes.txt
 nyanbin create file report.pdf photo.png --expires 7d
-printf '%s' 'second factor' | nyanbin create text 'secret' --password-stdin
-nyanbin create text 'secret' --password 'second factor'
+printf '%s' 'correct horse' | nyanbin create text 'secret' --password-stdin
+nyanbin create text 'secret' --password 'correct horse'
 ```
 
 Durations are positive seconds, or use `s`, `m`, `h`, or `d`. The server normalizes the requested lifetime during reservation. Its returned absolute lifecycle is authenticated by the encrypted envelope.
-`--password` and `--password-stdin` are mutually exclusive. Standard input is read only when `--password-stdin` is present, and the command waits for EOF rather than guessing whether input will arrive. One final LF, CRLF, or CR line ending is removed; every other character, including spaces, tabs, earlier line endings, and Unicode, is part of the password. An empty result is rejected. Do not type `--password-stdin` at an interactive terminal; pipe it from a secret source.
+`--password` and `--password-stdin` are mutually exclusive. Standard input is read only when `--password-stdin` is present, and the command waits for EOF rather than guessing whether input will arrive. One final LF, CRLF, or CR line ending is removed, and so is one leading UTF-8 byte order mark, which Windows PowerShell 5.1 adds to text it pipes; every other character, including spaces, tabs, earlier line endings, and Unicode, is part of the password. An empty result is rejected. Do not type `--password-stdin` at an interactive terminal; pipe it from a secret source.
 
-Attachments are opened without following symbolic links, then checked and read through that same file descriptor. Portable attachment names may contain ordinary Unicode but not path separators, controls, bidirectional formatting controls, Windows device names or colon syntax, or leading/trailing dots and spaces.
+Attachments are opened without following symbolic links, then checked and read through that same file descriptor. Windows cannot open a file that way, so there the path is checked first: links and anything but a regular file are refused, and the file that was opened must have the same volume and file ID as the path that was checked. Portable attachment names may contain ordinary Unicode but not path separators, controls, bidirectional formatting controls, Windows device names or colon syntax, or leading/trailing dots and spaces.
 
 Successful creation prints two stable lines:
 
@@ -45,15 +45,17 @@ The fragment contains the random 32-byte link secret and is never sent to the se
 
 ```sh
 nyanbin open 'https://self-hosted.example/note/ID#SECRET'
-printf '%s' 'second factor' | nyanbin open 'https://self-hosted.example/note/ID' --password-stdin --all
-nyanbin open 'https://self-hosted.example/note/ID' --password 'second factor' --all
+printf '%s' 'correct horse' | nyanbin open 'https://self-hosted.example/note/ID' --password-stdin --all
+nyanbin open 'https://self-hosted.example/note/ID' --password 'correct horse' --all
 nyanbin open 'https://self-hosted.example/note/ID#SECRET' --raw
 nyanbin delete 'https://self-hosted.example/note/ID#SECRET' --delete-token 'TOKEN'
 ```
 
-Reveal is an explicit consuming action. A wrong password or damaged link may consume one read because the server atomically consumes before local decryption. Passive info requests do not consume a read.
+Reveal is an explicit consuming action. Before it, `open` asks the passive info endpoint, which consumes nothing, and refuses a password-protected note when no password was given. A wrong password or a damaged link is only found out after the server has consumed the read, because it consumes atomically before local decryption; the error then says so. A password passed for a note that only needs its link secret does no harm: the note still opens. The password is the only key of a password-protected note; links created by v1.4.0 needed both the link secret and the password, and still open with both. When the server is rate limiting, the error says how long to wait.
 
-By default, decrypted note text is terminal-safe: terminal and bidirectional control characters are printed as visible escapes. `--raw` writes note text verbatim with no added final newline and should be used only when the destination is trusted (for example, a pipe to a file). Attachment files are created with exclusive, no-follow semantics. Existing files and symbolic links are never overwritten; collisions receive a numbered name.
+By default, decrypted note text is terminal-safe: terminal and bidirectional control characters are printed as visible escapes. `--raw` writes note text verbatim with no added final newline and should be used only when the destination is trusted (for example, a pipe to a file). Only note text goes to standard output. `Saved:` lines and every other status message go to standard error, so `nyanbin open URL --raw --all > note.txt` captures the text alone.
+
+Without `--all`, `open` asks which attachments to save, drawing the question on standard error, but only when standard input and standard error are both terminals. Otherwise, as in a script or a pipeline, it saves every attachment just as `--all` does and says so. Attachment files are created with exclusive, no-follow semantics. Existing files and symbolic links are never overwritten; collisions receive a numbered name. On Windows any existing entry, a junction included, counts as taken, and a name with characters Windows refuses (`"`, `*`, `<`, `>`, `?`, `|`) is saved with `_` in their place. A file that cannot be saved does not stop the others: each failure is reported, and the command exits with a non-zero status.
 
 ## Shared API
 
@@ -65,6 +67,8 @@ Browser and Node consumers can import `nyanbin/shared`, `nyanbin/shared/api`, or
 4. `API.info(id)` is passive; `API.reveal(id)` consumes atomically.
 5. `decryptPayload` validates and authenticates the closed v1 envelope.
 6. `API.deleteNote(id, deleteToken)` sends the capability in a JSON body, never a query string.
+
+`parseEnvelopeHeader` checks a whole envelope as `parseEnvelope` does, with the same errors, but decodes only its 73-byte header; `validateBase64Url` checks canonical base64url and returns the decoded length without decoding.
 
 The encrypted private manifest contains text format, text, filenames, MIME hints, sizes, and attachment bytes. The server receives only the protocol envelope, authenticated lifecycle policy, envelope length, and delete-token verifier.
 

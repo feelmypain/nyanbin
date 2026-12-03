@@ -33,8 +33,8 @@ test.describe('Nyanbin CLI text flow', () => {
     await expectNoteMissing(link)
   })
 
-  test('supports password as a second factor', async () => {
-    const text = 'Both the fragment secret and password are required.'
+  test('opens a password-protected note with its password', async () => {
+    const text = 'The password alone opens this note, from a bare link.'
     const created = await CLI('create', 'text', text, '--password', 'neko-neko')
     const opened = await CLI('open', getLinkFromCLI(created.stdout), '--password', 'neko-neko')
     expect(opened.stdout).toContain(text)

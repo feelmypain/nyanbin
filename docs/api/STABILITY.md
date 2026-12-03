@@ -25,6 +25,11 @@ Within the v1 surface:
 - **Fields may be added, never removed or retyped.** New response fields may
   appear at any time; clients must ignore fields they do not recognize. A
   field's type, format, and meaning never change once published.
+- **Response schemas describe one release exactly.** They are closed
+  (`additionalProperties: false`) so that the server's own contract tests
+  catch a field it was never meant to send. Do not generate client-side
+  validation that rejects unknown fields from them: a later v1 release may
+  add fields.
 - **Paths are never renamed.** Existing paths, methods, and their success
   status codes remain stable.
 - **The error-code enum is append-only.** New `code` values may be added;

@@ -48,7 +48,8 @@ info:
     client decrypts anything locally. If the note is password protected and
     the reader enters a wrong password, the read is already consumed — clients
     must not blindly retry reveals. Use `GET /api/notes/{id}` (metadata only,
-    non-consuming) to inspect lifecycle and remaining reads.
+    non-consuming) to inspect lifecycle and remaining reads, and when it
+    reports `passwordProtected`, collect the password before revealing.
 
     ## Delete tokens are capabilities
 
@@ -875,7 +876,9 @@ components:
               type: integer
               format: int64
               minimum: 1
-              description: Default `expiresIn` in seconds when omitted.
+              description: >
+                Suggested `expiresIn`, in seconds, for clients to preselect.
+                Reserve has no server-side default: `expiresIn` is required.
             maxReads:
               type: integer
               format: uint32

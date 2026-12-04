@@ -4,6 +4,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-04
+
 ### Changed
 
 - Web: the English interface text is plainer. It uses "reveal" throughout instead of mixing it with "read", says what the server receives (the encrypted envelope, its expiry and its reveal limit) instead of a "lifecycle", and drops jargon such as "bearer secret" and "delete capability". The overview of the API reference is reworded the same way. Other languages are unchanged.

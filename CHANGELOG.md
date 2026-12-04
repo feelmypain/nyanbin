@@ -4,6 +4,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-04
+
 ### Changed
 
 - Web: the other 11 languages follow the plainer English text from 1.7.1, and none has an em dash left. Where a language used two words for one thing, it now uses one: a reveal in Arabic; a note in Czech, Japanese, Polish, Russian and Chinese; spending a reveal in Chinese and Italian; the link secret and the sender in traditional Chinese. German addresses the reader as "du" everywhere.

@@ -33,13 +33,13 @@
 	<section>
 		<h2>Overview</h2>
 		<p>
-			Nyanbin is zero-knowledge: encryption and decryption happen entirely in the client, and the
+			Nyanbin is zero-knowledge. Encryption and decryption happen entirely in the client, and the
 			server only ever stores an opaque encrypted envelope. It cannot read note contents, passwords,
-			delete tokens, or link secrets. Creating a note is a two-step flow — <strong>reserve</strong>,
-			then encrypt locally, then <strong>commit</strong> — because the server-generated note ID is
-			authenticated inside the envelope. There is no idempotency-key mechanism: a lost reserve
-			response expires harmlessly and a retry simply reserves anew, while a repeated commit to the
-			same ID fails with <code>reservation_mismatch</code>.
+			delete tokens, or link secrets. Creating a note takes two requests with local encryption in
+			between: <strong>reserve</strong>, encrypt, then <strong>commit</strong>. The server generates
+			the note ID at reserve, and the client authenticates it inside the envelope. There are no
+			idempotency keys. A lost reserve response expires harmlessly, and a retry reserves a new ID.
+			A repeated commit to the same ID fails with <code>reservation_mismatch</code>.
 		</p>
 		<p class="notice warning">
 			<strong>Reveal consumes a read.</strong> <code>POST /api/notes/&#123;id&#125;/reveal</code>

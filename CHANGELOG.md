@@ -4,6 +4,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
 ### Upgrade notes
 
 - **Storage occupancy counts what notes cost Valkey.** The meter used to count decoded envelope bytes. Valkey, though, stores each envelope as base64url text, next to the note's other fields, its ledger entries and per-key overhead. On a production Valkey 8.1 the old meter read about two thirds of the memory the notes actually took. Each note now counts its base64url length, rounded up to the allocator's size class, plus 1 KiB. The first meter pass after startup re-measures every stored note, so on upgrade occupancy rises once, by about half. Keep `NYANBIN_STORAGE_BUDGET_BYTES` near 80% of Valkey `maxmemory`. The server now warns at startup when the budget is over 90% of it, or when Valkey has no `maxmemory`. Two limits still count decoded bytes: the 64 KiB line between small and large notes, and `NYANBIN_BUCKET_BYTES_PER_HOUR`.

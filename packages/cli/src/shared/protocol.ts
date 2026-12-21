@@ -317,7 +317,21 @@ function normalizeSecret(secret: Uint8Array | string): Uint8Array<ArrayBuffer> {
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes)
 }
+
+// A note without a password is keyed by 256 random bits, which key stretching
+// cannot make any harder to guess. Format v1 still mixes in the PBKDF2 output
+// of an empty password, so these notes share one salt whose output is this
+// known constant, and nobody has to run the 600,000 iterations to get it.
+// Clients up to 1.7.2 chose random salts here; they read this one like any other.
+const LINK_SECRET_SALT = encoder.encode('nyanbin-v1-link\0')
+const LINK_SECRET_FACTOR = decodeBase64Url('HILTA9I3BVaFALFQ4JizgVIyGznKqxvDweiRUo_FDUE', { length: 32 })
+
+function hasLinkSecretSalt(salt: Uint8Array): boolean {
+  return salt.every((byte, index) => byte === LINK_SECRET_SALT[index])
+}
+
 async function passwordFactor(password: string, salt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  if (password === '' && hasLinkSecretSalt(salt)) return LINK_SECRET_FACTOR
   // WebKit rejects a zero-length PBKDF2 import. HMAC-SHA-256 pads both an
   // empty key and a 64-byte all-zero key to the same block, so this preserves
   // the protocol output while using a portable non-empty representation.
@@ -401,10 +415,8 @@ export async function encryptPayload(payload: PrivatePayload, options: EncryptOp
   validateLifecycle(options.lifecycle)
   const password = options.password ?? ''
   if (password === '' && options.secret === undefined) fail('INVALID_LINK', 'a link secret is required when no password is set')
-  const salt = new Uint8Array(PBKDF2_SALT_BYTES)
-  const iv = new Uint8Array(AES_GCM_IV_BYTES)
-  globalThis.crypto.getRandomValues(salt)
-  globalThis.crypto.getRandomValues(iv)
+  const salt = password === '' ? LINK_SECRET_SALT : globalThis.crypto.getRandomValues(new Uint8Array(PBKDF2_SALT_BYTES))
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(AES_GCM_IV_BYTES))
   const key = password === ''
     ? await deriveSecretKey(normalizeSecret(options.secret!), await passwordFactor('', salt))
     : await derivePasswordKey(await passwordFactor(password, salt))
@@ -454,13 +466,18 @@ export async function decryptPayload(envelope: string, options: DecryptOptions):
     return derived
   }
   const candidates: Array<() => Promise<CryptoKey>> = []
-  // A password note: the password alone.
-  if (password !== '') candidates.push(async () => derivePasswordKey(await factor(password)))
+  if (password !== '') {
+    // A password note: the password alone.
+    candidates.push(async () => derivePasswordKey(await factor(password)))
+    // A v1.4.0 note, which mixed both.
+    if (secret !== undefined) candidates.push(async () => deriveSecretKey(secret, await factor(password)))
+  }
   if (secret !== undefined) {
-    // A link-secret note, or with a password a v1.4.0 note that mixed both.
-    candidates.push(async () => deriveSecretKey(secret, await factor(password)))
-    // A link-secret note opened with a password it never had, typed or autofilled.
-    if (password !== '') candidates.push(async () => deriveSecretKey(secret, await factor('')))
+    // A link-secret note, perhaps opened with a password it never had, typed or
+    // autofilled. Its own salt gives it away, and then this key costs nothing.
+    const linkSecretKey = async () => deriveSecretKey(secret, await factor(''))
+    if (hasLinkSecretSalt(parsed.salt)) candidates.unshift(linkSecretKey)
+    else candidates.push(linkSecretKey)
   }
   let plaintext: ArrayBuffer | undefined
   let lastCause: unknown

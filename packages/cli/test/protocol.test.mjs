@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createDecipheriv, createHash, pbkdf2Sync } from 'node:crypto'
 import test from 'node:test'
 
 import {
@@ -130,14 +131,46 @@ async function countDerivations(operation) {
   }
 }
 
-test('a link-secret note opens even with a password it never had', async () => {
-  const envelope = await encryptPayload(payload, { id, lifecycle, secret })
-  const opened = await countDerivations(() => decryptPayload(envelope, { id, lifecycle, secret, password: 'typed by mistake' }))
+test('a link-secret note is sealed and opened without running PBKDF2', async () => {
+  const sealed = await countDerivations(() => encryptPayload(payload, { id, lifecycle, secret }))
+  assert.equal(sealed.runs, 0)
+  for (const password of [undefined, '', 'typed by mistake']) {
+    const opened = await countDerivations(() => decryptPayload(sealed.result, { id, lifecycle, secret, password }))
+    assert.deepEqual(opened.result, payload)
+    assert.equal(opened.runs, 0)
+  }
+  // Two notes share the salt but never the secret or the IV.
+  const again = parseEnvelope(await encryptPayload(payload, { id, lifecycle, secret }))
+  const { salt, iv } = parseEnvelope(sealed.result)
+  assert.deepEqual(again.salt, salt)
+  assert.notDeepEqual(again.iv, iv)
+  await assert.rejects(decryptPayload(sealed.result, { id, lifecycle, secret: secret.toReversed() }), errorCode('AUTHENTICATION_FAILED'))
+  await assert.rejects(decryptPayload(sealed.result, { id, lifecycle, password: 'typed by mistake' }), errorCode('AUTHENTICATION_FAILED'))
+})
+
+test('the built-in key factor is what other v1 clients derive from the shared salt', async () => {
+  // Written out from the format description: SHA-256("nyanbin-v1\0" + secret + PBKDF2("", salt)).
+  const envelope = parseEnvelope(await encryptPayload(payload, { id, lifecycle, secret }))
+  assert.equal(new TextDecoder().decode(envelope.salt), 'nyanbin-v1-link\0')
+  const factor = pbkdf2Sync('', envelope.salt, 600_000, 32, 'sha256')
+  const key = createHash('sha256').update('nyanbin-v1\0').update(secret).update(factor).digest()
+  const decipher = createDecipheriv('aes-256-gcm', key, envelope.iv).setAAD(Buffer.from(canonicalAadString(id, lifecycle)))
+  decipher.setAuthTag(envelope.ciphertext.subarray(-16))
+  const plaintext = Buffer.concat([decipher.update(envelope.ciphertext.subarray(0, -16)), decipher.final()])
+  assert.deepEqual(JSON.parse(plaintext.toString()), payload)
+})
+
+// Made by the 1.7.2 protocol code, which gave every link-secret note a random salt.
+const randomSaltEnvelope = 'ATAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdHV2AAABumDTOAAAAAADAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaG9pGiJ5XkO12CNUKj-1TzsnJzEaAej65eF0MPNn07SX5PruQux7M-jckRXHVfyUXZg9Y380S9G9OBXOjDTTV7BQBcPupDkZvGgfOfZL-IrQR6F4nH28O1SQy35e5dyel8HxgTm8ljrhXGltUWpUl6yn2B34GcCc8Xy5qfL_YwcSj6sfKljPVA0AcQkqG6sXzanRYyeBQ14b-YftO2gJA5BLSYmiKOfBs'
+
+test('a link-secret note with a random salt, as clients up to 1.7.2 made them, still opens', async () => {
+  const opened = await countDerivations(() => decryptPayload(randomSaltEnvelope, { id, lifecycle, secret }))
   assert.deepEqual(opened.result, payload)
-  // The password key and the v1.4.0 key share one factor; the empty-password factor is the second run.
-  assert.equal(opened.runs, 2)
-  // Without the stray password it costs a single run, as before.
-  assert.equal((await countDerivations(() => decryptPayload(envelope, { id, lifecycle, secret }))).runs, 1)
+  assert.equal(opened.runs, 1)
+  // With a stray password: one run for both keys that involve it, one for the empty password.
+  const stray = await countDerivations(() => decryptPayload(randomSaltEnvelope, { id, lifecycle, secret, password: 'typed by mistake' }))
+  assert.deepEqual(stray.result, payload)
+  assert.equal(stray.runs, 2)
 })
 
 test('a password note still opens only with its password', async () => {

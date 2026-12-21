@@ -13,8 +13,8 @@ import {
 
 const exec = promisify(execFile)
 export const SERVER = process.env.NYANBIN_E2E_URL ?? 'http://127.0.0.1:3000'
-export const OPS_SERVER = 'http://127.0.0.1:3001'
-export const PRESSURE_SERVER = 'http://127.0.0.1:3002'
+export const OPS_SERVER = process.env.NYANBIN_E2E_OPS_URL ?? 'http://127.0.0.1:3001'
+export const PRESSURE_SERVER = process.env.NYANBIN_E2E_PRESSURE_URL ?? 'http://127.0.0.1:3002'
 
 // The Playwright webServer only waits for the primary app on :3000; specs targeting the
 // auxiliary compose services poll readiness themselves before exercising the API.

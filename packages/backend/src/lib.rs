@@ -2,16 +2,18 @@ pub mod config;
 pub mod cors;
 pub mod csp;
 pub mod error;
-pub mod health;
+pub mod frontend;
 pub mod note;
+pub mod rate_limit;
 pub mod status;
 pub mod store;
 
 use config::Config;
+use frontend::Frontend;
 use store::Store;
 
-#[derive(Clone)]
 pub struct AppState {
     pub config: Config,
     pub store: Store,
+    pub frontend: Frontend,
 }

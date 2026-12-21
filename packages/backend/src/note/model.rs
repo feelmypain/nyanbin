@@ -1,7 +1,10 @@
+use axum::http::StatusCode;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::{
+    digest::{SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     config::{
@@ -27,7 +30,7 @@ pub struct ReserveRequest {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ReserveResponse {
     pub id: String,
     pub delete_token: String,
@@ -46,13 +49,12 @@ pub struct CommitRequest {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CreateResponse {
     pub id: String,
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct InfoLifecycle {
     pub expires_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,7 +64,7 @@ pub struct InfoLifecycle {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct InfoResponse {
     pub protocol: u8,
     pub lifecycle: InfoLifecycle,
@@ -70,42 +72,26 @@ pub struct InfoResponse {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct RevealResponse {
     pub protocol: u8,
     pub envelope: String,
 }
 
+/// What proves the right to delete a note or to give it a short code.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeleteRequest {
-    pub delete_token: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ShortRequest {
+pub struct DeleteTokenRequest {
     pub delete_token: String,
 }
 
 #[derive(Debug, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ShortResponse {
     pub code: String,
 }
 
 #[derive(Debug, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ShortResolveResponse {
     pub id: String,
-}
-
-#[derive(Debug)]
-pub struct StoredInfo {
-    pub expires_at: u64,
-    pub max_reads: Option<u32>,
-    pub remaining_reads: Option<u32>,
-    pub password_protected: bool,
 }
 
 pub fn validate_id(id: &str) -> Result<(), ApiError> {
@@ -113,7 +99,7 @@ pub fn validate_id(id: &str) -> Result<(), ApiError> {
         Ok(())
     } else {
         Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
             "invalid_id",
             "Note ID must be 32 base62 characters",
         ))
@@ -125,17 +111,17 @@ pub fn validate_reserve(
     config: &Config,
 ) -> Result<Option<u32>, ApiError> {
     if request.expires_in == 0 || request.expires_in > config.max_expires_in {
-        return Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "invalid_lifecycle",
-            "expiresIn is outside the allowed range",
-        ));
+        return Err(invalid_lifecycle("expiresIn is outside the allowed range"));
     }
     normalize_max_reads(
         request.max_reads,
         config.default_max_reads,
         config.max_reads,
     )
+}
+
+fn invalid_lifecycle(message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "invalid_lifecycle", message)
 }
 
 fn normalize_max_reads(
@@ -149,11 +135,7 @@ fn normalize_max_reads(
         None => default,
     };
     if normalized.is_some_and(|reads| reads > maximum) {
-        return Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "invalid_lifecycle",
-            "maxReads is outside the allowed range",
-        ));
+        return Err(invalid_lifecycle("maxReads is outside the allowed range"));
     }
     Ok(normalized)
 }
@@ -172,11 +154,7 @@ pub fn validate_commit(id: &str, request: &CommitRequest, config: &Config) -> Re
         .max_reads
         .is_some_and(|reads| reads == 0 || reads > config.max_reads)
     {
-        return Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "invalid_lifecycle",
-            "maxReads is outside the allowed range",
-        ));
+        return Err(invalid_lifecycle("maxReads is outside the allowed range"));
     }
     validate_envelope(id, request, config)
 }
@@ -210,7 +188,7 @@ fn validate_envelope(id: &str, request: &CommitRequest, config: &Config) -> Resu
     let max_reads = (encoded_reads != 0).then_some(encoded_reads);
     if expires_at != request.lifecycle.expires_at || max_reads != request.lifecycle.max_reads {
         return Err(ApiError::new(
-            axum::http::StatusCode::CONFLICT,
+            StatusCode::CONFLICT,
             "reservation_mismatch",
             "Envelope header does not match the reserved lifecycle",
         ));
@@ -258,34 +236,22 @@ fn is_canonical_base64url(encoded: &[u8]) -> bool {
 
 fn invalid_envelope() -> ApiError {
     ApiError::new(
-        axum::http::StatusCode::BAD_REQUEST,
+        StatusCode::BAD_REQUEST,
         "invalid_envelope",
         "Envelope is not canonical protocol v1 data",
     )
 }
 
 pub fn validate_delete_token(token: &str) -> Result<[u8; DELETE_TOKEN_BYTES], ApiError> {
-    let decoded = URL_SAFE_NO_PAD
-        .decode(token.as_bytes())
-        .map_err(|_| invalid_delete_token())?;
-    let result: [u8; DELETE_TOKEN_BYTES] =
-        decoded.try_into().map_err(|_| invalid_delete_token())?;
-    if URL_SAFE_NO_PAD.encode(result) != token {
-        return Err(invalid_delete_token());
-    }
-    Ok(result)
-}
-
-fn invalid_delete_token() -> ApiError {
-    ApiError::new(
-        axum::http::StatusCode::FORBIDDEN,
-        "invalid_delete_token",
-        "Delete capability is invalid",
-    )
+    // The decoder refuses padding, other alphabets, and stray trailing bits.
+    let decoded = URL_SAFE_NO_PAD.decode(token).ok();
+    decoded
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(ApiError::invalid_delete_token)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(digest(&SHA256, bytes).as_ref())
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -298,66 +264,51 @@ pub fn hex(bytes: &[u8]) -> String {
     output
 }
 
+fn fill(random: &SystemRandom, bytes: &mut [u8]) -> Result<(), ApiError> {
+    random.fill(bytes).map_err(|_| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "Secure random generation failed",
+        )
+    })
+}
+
 pub fn generate_delete_token(
     random: &SystemRandom,
 ) -> Result<([u8; DELETE_TOKEN_BYTES], String), ApiError> {
     let mut bytes = [0_u8; DELETE_TOKEN_BYTES];
-    random.fill(&mut bytes).map_err(|_| {
-        ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Secure random generation failed",
-        )
-    })?;
+    fill(random, &mut bytes)?;
     let encoded = URL_SAFE_NO_PAD.encode(bytes);
     Ok((bytes, encoded))
 }
 
 pub fn generate_id(random: &SystemRandom) -> Result<String, ApiError> {
-    const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    let mut output = String::with_capacity(NOTE_ID_LENGTH);
-    let mut random_bytes = [0_u8; 64];
-    while output.len() < NOTE_ID_LENGTH {
-        random.fill(&mut random_bytes).map_err(|_| {
-            ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "Secure random generation failed",
-            )
-        })?;
-        for byte in random_bytes {
-            if byte < 248 {
-                output.push(ALPHABET[(byte % 62) as usize] as char);
-                if output.len() == NOTE_ID_LENGTH {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(output)
+    let alphabet = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    random_text(random, alphabet, NOTE_ID_LENGTH)
 }
 
 pub fn generate_short_code(random: &SystemRandom) -> Result<String, ApiError> {
-    let mut output = String::with_capacity(SHORT_CODE_LENGTH);
-    let mut random_bytes = [0_u8; 16];
-    while output.len() < SHORT_CODE_LENGTH {
-        random.fill(&mut random_bytes).map_err(|_| {
-            ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "Secure random generation failed",
-            )
-        })?;
-        for byte in random_bytes {
-            if byte < 250 {
-                output.push((b'0' + byte % 10) as char);
-                if output.len() == SHORT_CODE_LENGTH {
-                    break;
-                }
-            }
-        }
+    random_text(random, b"0123456789", SHORT_CODE_LENGTH)
+}
+
+/// Text of `length` characters, each of the alphabet's equally likely.
+fn random_text(random: &SystemRandom, alphabet: &[u8], length: usize) -> Result<String, ApiError> {
+    // A byte past the last whole run of the alphabet would favour the
+    // characters at its start, and is thrown away.
+    let usable = 256 - 256 % alphabet.len();
+    let mut text = String::with_capacity(length);
+    let mut bytes = [0_u8; 64];
+    while text.len() < length {
+        fill(random, &mut bytes)?;
+        let values = bytes.iter().map(|&byte| usize::from(byte));
+        let characters = values
+            .filter(|&value| value < usable)
+            .map(|value| char::from(alphabet[value % alphabet.len()]))
+            .take(length - text.len());
+        text.extend(characters);
     }
-    Ok(output)
+    Ok(text)
 }
 
 pub fn validate_short_code(code: &str) -> Result<(), ApiError> {
@@ -365,7 +316,7 @@ pub fn validate_short_code(code: &str) -> Result<(), ApiError> {
         Ok(())
     } else {
         Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
             "invalid_short_code",
             "Short code must be 6 digits",
         ))
@@ -387,9 +338,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_padded_delete_tokens() {
+    fn only_the_canonical_spelling_of_a_delete_token_is_taken() {
         let token = URL_SAFE_NO_PAD.encode([7_u8; DELETE_TOKEN_BYTES]);
-        assert!(validate_delete_token(&(token + "=")).is_err());
+        assert_eq!(
+            validate_delete_token(&token).unwrap(),
+            [7; DELETE_TOKEN_BYTES]
+        );
+        assert!(token.ends_with('c'));
+        for other in [
+            format!("{token}="),
+            // Decodes to the same bytes with a stray bit after them.
+            token.replace('c', "d"),
+            token.replace('c', ""),
+            format!("{token}AA"),
+        ] {
+            assert!(validate_delete_token(&other).is_err(), "{other}");
+        }
     }
 
     #[test]

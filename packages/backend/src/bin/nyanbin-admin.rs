@@ -3,12 +3,12 @@ use std::{env, process::ExitCode, time::Duration};
 use nyanbin::{
     config::Config,
     note::validate_id,
-    store::{SWITCH_NAMES, Store},
+    store::{Store, StoreError, Switch},
 };
 
 const DEFAULT_BLOCK_TTL_SECONDS: u64 = 3_600;
 const MAX_BLOCK_TTL_SECONDS: u64 = 31_536_000;
-const COUNTER_MINUTES: u64 = 5;
+const COUNTER_MINUTES: usize = 5;
 const COUNTERS: &[&str] = &[
     "reserve",
     "reserve_limited",
@@ -33,15 +33,6 @@ const COUNTERS: &[&str] = &[
     "short_resolve_hit",
     "short_resolve_miss",
 ];
-const RATE_OPERATIONS: &[&str] = &[
-    "reserve",
-    "commit",
-    "reveal",
-    "info",
-    "delete",
-    "short_create",
-    "short_resolve",
-];
 const USAGE: &str = "Usage:
   nyanbin-admin stats
   nyanbin-admin switch <writes_off|writes_small_only|short_off|resolve_hardened> <on|off>
@@ -54,7 +45,7 @@ const USAGE: &str = "Usage:
 enum Command {
     Help,
     Stats,
-    Switch { name: String, enabled: bool },
+    Switch { switch: Switch, on: bool },
     Revoke { id: String },
     Block { bucket: String, ttl: Duration },
     Unblock { bucket: String },
@@ -80,104 +71,60 @@ async fn run() -> Result<(), String> {
     }
 
     let config = Config::from_env()?;
-    let store =
-        Store::connect(&config.redis_url, config.redis_prefix, config.redis_timeout).await?;
-
-    match command {
-        Command::Help => unreachable!(),
-        Command::Stats => print_stats(&store).await,
-        Command::Switch { name, enabled } => {
-            store
-                .set_switch(&name, enabled)
-                .await
-                .map_err(|_| "Valkey command failed".to_string())?;
-            println!("switch {name}={}", if enabled { "on" } else { "off" });
-            Ok(())
-        }
-        Command::Revoke { id } => {
-            let removed = store
-                .revoke(&id)
-                .await
-                .map_err(|_| "Valkey command failed".to_string())?;
-            println!(
-                "revoke {id}={}",
-                if removed { "deleted" } else { "not_found" }
-            );
-            Ok(())
-        }
-        Command::Block { bucket, ttl } => {
-            store
-                .block_bucket(&bucket, ttl)
-                .await
-                .map_err(|_| "Valkey command failed".to_string())?;
-            println!("block {bucket}=on ttl={}", ttl.as_secs());
-            Ok(())
-        }
-        Command::Unblock { bucket } => {
-            let removed = store
-                .unblock_bucket(&bucket)
-                .await
-                .map_err(|_| "Valkey command failed".to_string())?;
-            println!(
-                "block {bucket}={}",
-                if removed { "off" } else { "not_found" }
-            );
-            Ok(())
-        }
-        Command::Resync => {
-            let snapshot = store
-                .resync_meter()
-                .await
-                .map_err(|_| "storage meter resync failed".to_string())?;
-            println!("storage bytes={} notes={}", snapshot.bytes, snapshot.notes);
-            Ok(())
-        }
-    }
+    let store = Store::connect(&config).await?;
+    let answer = execute(&store, command).await;
+    println!("{}", answer.map_err(|error| error.to_string())?);
+    Ok(())
 }
 
-async fn print_stats(store: &Store) -> Result<(), String> {
-    let switches = store
-        .switches()
-        .await
-        .map_err(|_| "could not read switches".to_string())?;
-    let storage_bytes = store
-        .meter_bytes()
-        .await
-        .map_err(|_| "could not read storage meter".to_string())?;
-    let blocked_buckets = store
-        .blocked_bucket_count()
-        .await
-        .map_err(|_| "could not count blocked buckets".to_string())?;
+async fn execute(store: &Store, command: Command) -> Result<String, StoreError> {
+    let outcome = |done, yes, no| if done { yes } else { no };
+    Ok(match command {
+        Command::Help => USAGE.to_string(),
+        Command::Stats => stats(store).await?,
+        Command::Switch { switch, on } => {
+            store.set_switch(switch, on).await?;
+            format!("switch {}={}", switch.name(), outcome(on, "on", "off"))
+        }
+        Command::Revoke { id } => {
+            let removed = store.revoke(&id).await?;
+            format!("revoke {id}={}", outcome(removed, "deleted", "not_found"))
+        }
+        Command::Block { bucket, ttl } => {
+            store.block_bucket(&bucket, ttl).await?;
+            format!("block {bucket}=on ttl={}", ttl.as_secs())
+        }
+        Command::Unblock { bucket } => {
+            let removed = store.unblock_bucket(&bucket).await?;
+            format!("block {bucket}={}", outcome(removed, "off", "not_found"))
+        }
+        Command::Resync => {
+            let snapshot = store.resync_meter().await?;
+            format!("storage bytes={} notes={}", snapshot.bytes, snapshot.notes)
+        }
+    })
+}
 
-    println!("storage_bytes={storage_bytes}");
-    println!("blocked_buckets={blocked_buckets}");
-    println!("switch.writes_off={}", switches.writes_off);
-    println!("switch.writes_small_only={}", switches.writes_small_only);
-    println!("switch.short_off={}", switches.short_off);
-    println!("switch.resolve_hardened={}", switches.resolve_hardened);
-    println!("counters_last_{COUNTER_MINUTES}m:");
-    for name in COUNTERS {
-        let total: u64 = store
-            .recent_counters(name, COUNTER_MINUTES)
-            .await
-            .map_err(|_| format!("could not read {name} counters"))?
-            .into_iter()
-            .map(|(_, count)| count)
-            .sum();
-        println!("  {name}={total}");
+async fn stats(store: &Store) -> Result<String, StoreError> {
+    let mut lines = vec![
+        format!("storage_bytes={}", store.meter_bytes().await?),
+        format!("blocked_buckets={}", store.blocked_bucket_count().await?),
+    ];
+    for (switch, on) in Switch::ALL.into_iter().zip(store.switches().await?) {
+        lines.push(format!("switch.{}={on}", switch.name()));
     }
-
-    println!("top_rejected_buckets:");
-    for operation in RATE_OPERATIONS {
-        for (bucket, count) in store
-            .top_rejected_buckets(operation, 5)
-            .await
-            .map_err(|_| format!("could not read {operation} rejection counters"))?
-        {
-            println!("  {operation} {bucket}={count}");
+    lines.push(format!("counters_last_{COUNTER_MINUTES}m:"));
+    let totals = store.counter_totals(COUNTERS, COUNTER_MINUTES).await?;
+    for (name, total) in COUNTERS.iter().zip(totals) {
+        lines.push(format!("  {name}={total}"));
+    }
+    lines.push("top_rejected_buckets:".to_string());
+    for (operation, buckets) in store.top_rejected_buckets(5).await? {
+        for (bucket, count) in buckets {
+            lines.push(format!("  {} {bucket}={count}", operation.name()));
         }
     }
-    Ok(())
+    Ok(lines.join("\n"))
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
@@ -188,18 +135,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         ["stats"] => Ok(Command::Stats),
         ["resync"] => Ok(Command::Resync),
         ["switch", name, state] => {
-            if !SWITCH_NAMES.contains(name) {
-                return Err(format!("unknown switch {name}\n{USAGE}"));
+            let switch = Switch::ALL
+                .into_iter()
+                .find(|switch| switch.name() == *name);
+            let switch = switch.ok_or_else(|| format!("unknown switch {name}\n{USAGE}"))?;
+            match *state {
+                "on" => Ok(Command::Switch { switch, on: true }),
+                "off" => Ok(Command::Switch { switch, on: false }),
+                _ => Err(format!("switch state must be on or off\n{USAGE}")),
             }
-            let enabled = match *state {
-                "on" => true,
-                "off" => false,
-                _ => return Err(format!("switch state must be on or off\n{USAGE}")),
-            };
-            Ok(Command::Switch {
-                name: (*name).to_string(),
-                enabled,
-            })
         }
         ["revoke", id, "--yes"] => {
             if validate_id(id).is_err() {

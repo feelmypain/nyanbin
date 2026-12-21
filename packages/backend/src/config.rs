@@ -1,6 +1,11 @@
 use ipnet::IpNet;
 use ring::hmac;
-use std::{env, net::SocketAddr, path::PathBuf, str::FromStr, time::Duration};
+use std::{
+    env, fmt::Display, net::SocketAddr, ops::RangeInclusive, path::PathBuf, str::FromStr,
+    time::Duration,
+};
+
+use crate::rate_limit::{Limit, Operation, RateLimits};
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const NOTE_ID_LENGTH: usize = 32;
@@ -13,36 +18,59 @@ pub const MIN_ENVELOPE_BYTES: usize = ENVELOPE_HEADER_BYTES + ENVELOPE_TAG_BYTES
 /// storage-pressure brownout (and under the `writes_small_only` switch).
 pub const SMALL_NOTE_BYTES: usize = 65_536;
 
-const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8000";
-const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1/";
-const DEFAULT_REDIS_PREFIX: &str = "nyanbin:";
-const DEFAULT_FRONTEND_PATH: &str = "../frontend/build";
-const DEFAULT_MAX_ENVELOPE_BYTES: usize = 1_048_576;
-const DEFAULT_MAX_EXPIRES_IN: u64 = 604_800;
-const DEFAULT_EXPIRES_IN: u64 = 86_400;
-const DEFAULT_MAX_READS_LIMIT: u32 = 100;
-const DEFAULT_MAX_READS: u32 = 1;
-const DEFAULT_RESERVATION_TTL_SECONDS: u64 = 120;
-const DEFAULT_REDIS_TIMEOUT_MS: u64 = 2_000;
-const DEFAULT_RATE_LIMIT_REQUESTS: u32 = 30;
-const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: u64 = 60;
-const DEFAULT_RATE_LIMIT_GLOBAL_REQUESTS: u32 = 600;
+const DAY: u64 = 86_400;
+const MIN_BUCKET_SECRET_BYTES: usize = 32;
+const MAX_CLIENT_LIMIT: u32 = 100_000;
+const MAX_GLOBAL_LIMIT: u32 = 10_000_000;
 /// Info and reveal default to this multiple of the shared global ceiling.
 const READ_GLOBAL_MULTIPLIER: u32 = 20;
-const MAX_GLOBAL_LIMIT: u32 = 10_000_000;
-const DEFAULT_RATE_LIMIT_IPV6_PREFIX_BITS: u8 = 64;
-const DEFAULT_RATE_LIMIT_SHORT_CREATE_REQUESTS: u32 = 10;
-const DEFAULT_RATE_LIMIT_SHORT_RESOLVE_REQUESTS: u32 = 60;
-const DEFAULT_RATE_LIMIT_REVEAL_REQUESTS: u32 = 60;
-const DEFAULT_RATE_LIMIT_INFO_REQUESTS: u32 = 120;
-const DEFAULT_RATE_LIMIT_DELETE_REQUESTS: u32 = 30;
-const DEFAULT_STORAGE_BUDGET_BYTES: u64 = 134_217_728;
-const DEFAULT_BUCKET_BYTES_PER_HOUR: u64 = 67_108_864;
-const DEFAULT_STORAGE_METER_RESYNC_SECONDS: u64 = 3_600;
-const MIN_BUCKET_SECRET_BYTES: usize = 32;
-const DEFAULT_BRANDING_NAME: &str = "Nyanbin";
-// Empty by default so the frontend falls back to its localized instance description.
-const DEFAULT_BRANDING_DESCRIPTION: &str = "";
+
+/// For each operation: the variable for one client's limit, its default, and
+/// the variable for the instance-wide limit.
+const RATE_LIMITS: [(Operation, &str, u32, &str); Operation::ALL.len()] = [
+    (
+        Operation::Reserve,
+        "NYANBIN_RATE_LIMIT_REQUESTS",
+        30,
+        "NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS",
+    ),
+    (
+        Operation::Commit,
+        "NYANBIN_RATE_LIMIT_REQUESTS",
+        30,
+        "NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS",
+    ),
+    (
+        Operation::Reveal,
+        "NYANBIN_RATE_LIMIT_REVEAL_REQUESTS",
+        60,
+        "NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS",
+    ),
+    (
+        Operation::Info,
+        "NYANBIN_RATE_LIMIT_INFO_REQUESTS",
+        120,
+        "NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS",
+    ),
+    (
+        Operation::Delete,
+        "NYANBIN_RATE_LIMIT_DELETE_REQUESTS",
+        30,
+        "NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS",
+    ),
+    (
+        Operation::ShortCreate,
+        "NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS",
+        10,
+        "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS",
+    ),
+    (
+        Operation::ShortResolve,
+        "NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS",
+        60,
+        "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS",
+    ),
+];
 
 #[derive(Clone, Debug)]
 pub struct Branding {
@@ -50,25 +78,6 @@ pub struct Branding {
     pub description: String,
     pub logo_url: String,
     pub imprint_url: String,
-}
-
-/// Per-operation rate-limit pair: per-client bucket cap and instance-wide cap
-/// for one fixed window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpLimit {
-    pub address: u32,
-    pub global: u32,
-}
-
-#[derive(Clone, Debug)]
-pub struct RateLimits {
-    pub reserve: OpLimit,
-    pub commit: OpLimit,
-    pub reveal: OpLimit,
-    pub info: OpLimit,
-    pub delete: OpLimit,
-    pub short_create: OpLimit,
-    pub short_resolve: OpLimit,
 }
 
 /// Cross-origin access policy for `/api/*`. Credentials are never allowed.
@@ -113,125 +122,75 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self, String> {
-        let max_envelope_bytes =
-            parse_env("NYANBIN_MAX_ENVELOPE_BYTES", DEFAULT_MAX_ENVELOPE_BYTES)?;
-        if !(MIN_ENVELOPE_BYTES..=16 * 1024 * 1024).contains(&max_envelope_bytes) {
-            return Err(format!(
-                "NYANBIN_MAX_ENVELOPE_BYTES must be between {MIN_ENVELOPE_BYTES} and 16777216"
-            ));
-        }
-        let max_expires_in = parse_env("NYANBIN_MAX_EXPIRES_IN", DEFAULT_MAX_EXPIRES_IN)?;
-        let default_expires_in = parse_env("NYANBIN_DEFAULT_EXPIRES_IN", DEFAULT_EXPIRES_IN)?;
-        if max_expires_in == 0 || default_expires_in == 0 || default_expires_in > max_expires_in {
-            return Err("NYANBIN_DEFAULT_EXPIRES_IN must be non-zero and no greater than NYANBIN_MAX_EXPIRES_IN".into());
-        }
-        if max_expires_in > 31_536_000 {
-            return Err("NYANBIN_MAX_EXPIRES_IN may not exceed 31536000 seconds".into());
-        }
-        let max_reads = parse_env("NYANBIN_MAX_READS", DEFAULT_MAX_READS_LIMIT)?;
-        if max_reads == 0 || max_reads > 1_000_000 {
-            return Err("NYANBIN_MAX_READS must be between 1 and 1000000".into());
-        }
-        let default_reads_raw = parse_env("NYANBIN_DEFAULT_MAX_READS", DEFAULT_MAX_READS)?;
-        let default_max_reads = (default_reads_raw != 0).then_some(default_reads_raw);
-        if default_max_reads.is_some_and(|reads| reads > max_reads) {
-            return Err(
-                "NYANBIN_DEFAULT_MAX_READS must be 0 or no greater than NYANBIN_MAX_READS".into(),
-            );
-        }
-        let reservation_ttl_seconds = parse_env(
-            "NYANBIN_RESERVATION_TTL_SECONDS",
-            DEFAULT_RESERVATION_TTL_SECONDS,
-        )?;
-        if !(10..=600).contains(&reservation_ttl_seconds) {
-            return Err("NYANBIN_RESERVATION_TTL_SECONDS must be between 10 and 600".into());
-        }
-        let redis_timeout_ms = parse_env("NYANBIN_REDIS_TIMEOUT_MS", DEFAULT_REDIS_TIMEOUT_MS)?;
-        if !(100..=30_000).contains(&redis_timeout_ms) {
-            return Err("NYANBIN_REDIS_TIMEOUT_MS must be between 100 and 30000".into());
-        }
-        let rate_limit_window_seconds = parse_env(
-            "NYANBIN_RATE_LIMIT_WINDOW_SECONDS",
-            DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
-        )?;
-        if !(1..=86_400).contains(&rate_limit_window_seconds) {
-            return Err("NYANBIN_RATE_LIMIT_WINDOW_SECONDS must be between 1 and 86400".into());
-        }
-        let rate_limits = parse_rate_limits()?;
-        let rate_limit_ipv6_prefix_bits = parse_env(
-            "NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS",
-            DEFAULT_RATE_LIMIT_IPV6_PREFIX_BITS,
-        )?;
-        let rate_limit_ipv6_prefix_bits = validate_ipv6_prefix_bits(rate_limit_ipv6_prefix_bits)?;
-        let bucket_key = bucket_key(&parse_env_string("NYANBIN_BUCKET_SECRET", "")?)?;
-        let trusted_proxy_cidrs =
-            parse_cidrs(&parse_env_string("NYANBIN_TRUSTED_PROXY_CIDRS", "")?)?;
-        let cors = parse_cors(&parse_env_string("NYANBIN_CORS_ORIGINS", "")?)?;
-        let storage_budget_bytes =
-            parse_env("NYANBIN_STORAGE_BUDGET_BYTES", DEFAULT_STORAGE_BUDGET_BYTES)?;
+        let max_expires_in = number("NYANBIN_MAX_EXPIRES_IN", 7 * DAY, 1..=365 * DAY)?;
+        let max_reads = number("NYANBIN_MAX_READS", 100, 1..=1_000_000)?;
+        // 0 stands for no limit.
+        let default_max_reads = number("NYANBIN_DEFAULT_MAX_READS", 1, 0..=max_reads)?;
+        let storage_budget_bytes = number("NYANBIN_STORAGE_BUDGET_BYTES", 128 << 20, 0..=u64::MAX)?;
         if storage_budget_bytes != 0 && storage_budget_bytes < SMALL_NOTE_BYTES as u64 {
             return Err(format!(
                 "NYANBIN_STORAGE_BUDGET_BYTES must be 0 (disabled) or at least {SMALL_NOTE_BYTES}"
             ));
         }
-        let bucket_bytes_per_hour = parse_env(
-            "NYANBIN_BUCKET_BYTES_PER_HOUR",
-            DEFAULT_BUCKET_BYTES_PER_HOUR,
-        )?;
-        let meter_resync_seconds = parse_env(
-            "NYANBIN_STORAGE_METER_RESYNC_SECONDS",
-            DEFAULT_STORAGE_METER_RESYNC_SECONDS,
-        )?;
-        if !(60..=86_400).contains(&meter_resync_seconds) {
-            return Err("NYANBIN_STORAGE_METER_RESYNC_SECONDS must be between 60 and 86400".into());
-        }
-        let branding = Branding {
-            name: bounded_text("NYANBIN_BRANDING_NAME", DEFAULT_BRANDING_NAME, 80)?,
-            description: bounded_text(
-                "NYANBIN_BRANDING_DESCRIPTION",
-                DEFAULT_BRANDING_DESCRIPTION,
-                240,
-            )?,
-            logo_url: safe_optional_url("NYANBIN_BRANDING_LOGO_URL")?,
-            imprint_url: safe_optional_url("NYANBIN_BRANDING_IMPRINT_URL")?,
-        };
-        let redis_prefix = parse_env_string("NYANBIN_REDIS_PREFIX", DEFAULT_REDIS_PREFIX)?;
+        let redis_prefix = text("NYANBIN_REDIS_PREFIX", "nyanbin:")?;
         if redis_prefix.is_empty()
             || redis_prefix.len() > 128
-            || redis_prefix.chars().any(char::is_whitespace)
-            || redis_prefix
-                .chars()
-                .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\'))
+            || redis_prefix.contains(|c: char| c.is_whitespace() || r"*?[]\".contains(c))
         {
             return Err("NYANBIN_REDIS_PREFIX must be 1-128 non-whitespace characters without Redis glob metacharacters (* ? [ ] \\)".into());
         }
+        let seconds =
+            |name, default, allowed| number(name, default, allowed).map(Duration::from_secs);
         Ok(Self {
-            listen_addr: parse_env_string("NYANBIN_LISTEN_ADDR", DEFAULT_LISTEN_ADDR)?
+            listen_addr: text("NYANBIN_LISTEN_ADDR", "0.0.0.0:8000")?
                 .parse()
                 .map_err(|_| "NYANBIN_LISTEN_ADDR is not a valid socket address".to_string())?,
-            redis_url: parse_env_string("NYANBIN_REDIS_URL", DEFAULT_REDIS_URL)?,
+            redis_url: text("NYANBIN_REDIS_URL", "redis://127.0.0.1/")?,
             redis_prefix,
-            frontend_path: PathBuf::from(parse_env_string(
-                "NYANBIN_FRONTEND_PATH",
-                DEFAULT_FRONTEND_PATH,
+            redis_timeout: Duration::from_millis(number(
+                "NYANBIN_REDIS_TIMEOUT_MS",
+                2_000,
+                100..=30_000,
             )?),
-            max_envelope_bytes,
+            frontend_path: text("NYANBIN_FRONTEND_PATH", "../frontend/build")?.into(),
+            max_envelope_bytes: number(
+                "NYANBIN_MAX_ENVELOPE_BYTES",
+                1 << 20,
+                MIN_ENVELOPE_BYTES..=16 << 20,
+            )?,
             max_expires_in,
-            default_expires_in,
+            default_expires_in: number(
+                "NYANBIN_DEFAULT_EXPIRES_IN",
+                DAY.min(max_expires_in),
+                1..=max_expires_in,
+            )?,
             max_reads,
-            default_max_reads,
-            reservation_ttl: Duration::from_secs(reservation_ttl_seconds),
-            redis_timeout: Duration::from_millis(redis_timeout_ms),
-            rate_limits,
-            rate_limit_window: Duration::from_secs(rate_limit_window_seconds),
-            rate_limit_ipv6_prefix_bits,
-            bucket_key,
-            trusted_proxy_cidrs,
-            cors,
+            default_max_reads: (default_max_reads != 0).then_some(default_max_reads),
+            reservation_ttl: seconds("NYANBIN_RESERVATION_TTL_SECONDS", 120, 10..=600)?,
+            rate_limits: rate_limits()?,
+            rate_limit_window: seconds("NYANBIN_RATE_LIMIT_WINDOW_SECONDS", 60, 1..=DAY)?,
+            rate_limit_ipv6_prefix_bits: number(
+                "NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS",
+                64,
+                0..=128,
+            )?,
+            bucket_key: bucket_key(&text("NYANBIN_BUCKET_SECRET", "")?)?,
+            trusted_proxy_cidrs: parse_cidrs(&text("NYANBIN_TRUSTED_PROXY_CIDRS", "")?)?,
+            cors: parse_cors(&text("NYANBIN_CORS_ORIGINS", "")?)?,
             storage_budget_bytes,
-            bucket_bytes_per_hour,
-            meter_resync_interval: Duration::from_secs(meter_resync_seconds),
-            branding,
+            bucket_bytes_per_hour: number("NYANBIN_BUCKET_BYTES_PER_HOUR", 64 << 20, 0..=u64::MAX)?,
+            meter_resync_interval: seconds(
+                "NYANBIN_STORAGE_METER_RESYNC_SECONDS",
+                3_600,
+                60..=DAY,
+            )?,
+            branding: Branding {
+                name: bounded_text("NYANBIN_BRANDING_NAME", "Nyanbin", 80)?,
+                // Empty by default: the web app then shows its own, translated description.
+                description: bounded_text("NYANBIN_BRANDING_DESCRIPTION", "", 240)?,
+                logo_url: safe_optional_url("NYANBIN_BRANDING_LOGO_URL")?,
+                imprint_url: safe_optional_url("NYANBIN_BRANDING_IMPRINT_URL")?,
+            },
         })
     }
 
@@ -243,104 +202,34 @@ impl Config {
     }
 }
 
-fn parse_rate_limits() -> Result<RateLimits, String> {
-    let write_address = bounded_limit("NYANBIN_RATE_LIMIT_REQUESTS", DEFAULT_RATE_LIMIT_REQUESTS)?;
-    let reveal_address = bounded_limit(
-        "NYANBIN_RATE_LIMIT_REVEAL_REQUESTS",
-        DEFAULT_RATE_LIMIT_REVEAL_REQUESTS,
-    )?;
-    let info_address = bounded_limit(
-        "NYANBIN_RATE_LIMIT_INFO_REQUESTS",
-        DEFAULT_RATE_LIMIT_INFO_REQUESTS,
-    )?;
-    let delete_address = bounded_limit(
-        "NYANBIN_RATE_LIMIT_DELETE_REQUESTS",
-        DEFAULT_RATE_LIMIT_DELETE_REQUESTS,
-    )?;
-    let short_create_address = bounded_limit(
-        "NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS",
-        DEFAULT_RATE_LIMIT_SHORT_CREATE_REQUESTS,
-    )?;
-    let short_resolve_address = bounded_limit(
-        "NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS",
-        DEFAULT_RATE_LIMIT_SHORT_RESOLVE_REQUESTS,
-    )?;
-    let fallback_global = global_limit(
+fn rate_limits() -> Result<RateLimits, String> {
+    let shared = number(
         "NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS",
-        DEFAULT_RATE_LIMIT_GLOBAL_REQUESTS,
+        600,
+        1..=MAX_GLOBAL_LIMIT,
     )?;
-    // Reads are cheap, and they are how recipients open their notes. A
-    // ceiling sized for writes would let a flood from many addresses lock
-    // every recipient out, so reads get more room unless pinned per op.
-    let read_global = read_global_default(fallback_global);
-    let per_op = |name: &str, default: u32| -> Result<u32, String> {
-        match env::var(name) {
-            Err(env::VarError::NotPresent) => Ok(default),
-            Ok(value) if value.trim().is_empty() => Ok(default),
-            _ => global_limit(name, default),
-        }
-    };
-    Ok(RateLimits {
-        reserve: OpLimit {
-            address: write_address,
-            global: per_op(
-                "NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS",
-                fallback_global,
-            )?,
-        },
-        commit: OpLimit {
-            address: write_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS", fallback_global)?,
-        },
-        reveal: OpLimit {
-            address: reveal_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS", read_global)?,
-        },
-        info: OpLimit {
-            address: info_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS", read_global)?,
-        },
-        delete: OpLimit {
-            address: delete_address,
-            global: per_op("NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS", fallback_global)?,
-        },
-        short_create: OpLimit {
-            address: short_create_address,
-            global: per_op(
-                "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS",
-                fallback_global,
-            )?,
-        },
-        short_resolve: OpLimit {
-            address: short_resolve_address,
-            global: per_op(
-                "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS",
-                fallback_global,
-            )?,
-        },
-    })
-}
-
-fn read_global_default(fallback_global: u32) -> u32 {
-    fallback_global
-        .saturating_mul(READ_GLOBAL_MULTIPLIER)
-        .min(MAX_GLOBAL_LIMIT)
-}
-
-fn bounded_limit(name: &str, default: u32) -> Result<u32, String> {
-    let value = parse_env(name, default)?;
-    if value == 0 || value > 100_000 {
-        return Err(format!("{name} must be between 1 and 100000"));
+    let mut limits = RateLimits::default();
+    for (operation, client_name, client_default, global_name) in RATE_LIMITS {
+        let global_default = default_global_limit(operation, shared);
+        let limit = Limit {
+            client: number(client_name, client_default, 1..=MAX_CLIENT_LIMIT)?,
+            global: number(global_name, global_default, 1..=MAX_GLOBAL_LIMIT)?,
+        };
+        limits.set(operation, limit);
     }
-    Ok(value)
+    Ok(limits)
 }
 
-fn global_limit(name: &str, default: u32) -> Result<u32, String> {
-    let value = parse_env(name, default)?;
-    if value == 0 || value > MAX_GLOBAL_LIMIT {
-        return Err(format!("{name} must be between 1 and {MAX_GLOBAL_LIMIT}"));
+/// Reads are cheap, and they are how recipients open their notes. A ceiling
+/// sized for writes would let a flood from many addresses lock every
+/// recipient out, so reads get more room unless pinned per operation.
+fn default_global_limit(operation: Operation, shared: u32) -> u32 {
+    match operation {
+        Operation::Info | Operation::Reveal => shared
+            .saturating_mul(READ_GLOBAL_MULTIPLIER)
+            .min(MAX_GLOBAL_LIMIT),
+        _ => shared,
     }
-    Ok(value)
 }
 
 fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
@@ -386,24 +275,43 @@ fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
     Ok(CorsPolicy::List(origins))
 }
 
-fn parse_env<T>(name: &str, default: T) -> Result<T, String>
-where
-    T: FromStr + Copy,
-{
-    match env::var(name) {
-        Ok(value) => value
-            .parse()
-            .map_err(|_| format!("{name} has an invalid value")),
-        Err(env::VarError::NotPresent) => Ok(default),
-        Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
-    }
-}
-
-fn parse_env_string(name: &str, default: &str) -> Result<String, String> {
+fn text(name: &str, default: &str) -> Result<String, String> {
     match env::var(name) {
         Ok(value) => Ok(value),
         Err(env::VarError::NotPresent) => Ok(default.to_string()),
         Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
+    }
+}
+
+fn number<T>(name: &str, default: T, allowed: RangeInclusive<T>) -> Result<T, String>
+where
+    T: FromStr + PartialOrd + Display,
+{
+    parse_number(name, &text(name, "")?, default, allowed)
+}
+
+/// Blank counts as unset, which is how compose files pass on a variable that
+/// nobody set.
+fn parse_number<T>(
+    name: &str,
+    value: &str,
+    default: T,
+    allowed: RangeInclusive<T>,
+) -> Result<T, String>
+where
+    T: FromStr + PartialOrd + Display,
+{
+    let value = match value.trim() {
+        "" => default,
+        digits => digits
+            .parse()
+            .map_err(|_| format!("{name} has an invalid value"))?,
+    };
+    if allowed.contains(&value) {
+        Ok(value)
+    } else {
+        let (least, most) = allowed.into_inner();
+        Err(format!("{name} must be between {least} and {most}"))
     }
 }
 
@@ -420,20 +328,13 @@ fn bucket_key(secret: &str) -> Result<hmac::Key, String> {
 }
 
 fn bounded_text(name: &str, default: &str, max: usize) -> Result<String, String> {
-    let value = parse_env_string(name, default)?;
+    let value = text(name, default)?;
     if value.len() > max || value.chars().any(|c| c.is_control()) {
         return Err(format!(
             "{name} must contain at most {max} bytes and no control characters"
         ));
     }
     Ok(value)
-}
-fn validate_ipv6_prefix_bits(bits: u8) -> Result<u8, String> {
-    if bits <= 128 {
-        Ok(bits)
-    } else {
-        Err("NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS must be between 0 and 128".into())
-    }
 }
 
 fn safe_optional_url(name: &str) -> Result<String, String> {
@@ -476,9 +377,24 @@ mod tests {
 
     #[test]
     fn read_ceilings_default_to_a_multiple_of_the_shared_one() {
-        assert_eq!(read_global_default(600), 12_000);
-        assert_eq!(read_global_default(300), 6_000);
-        assert_eq!(read_global_default(MAX_GLOBAL_LIMIT), MAX_GLOBAL_LIMIT);
+        assert_eq!(default_global_limit(Operation::Reserve, 600), 600);
+        assert_eq!(default_global_limit(Operation::Info, 600), 12_000);
+        assert_eq!(default_global_limit(Operation::Reveal, 300), 6_000);
+        assert_eq!(
+            default_global_limit(Operation::Reveal, MAX_GLOBAL_LIMIT),
+            MAX_GLOBAL_LIMIT
+        );
+    }
+
+    #[test]
+    fn numbers_are_checked_and_blank_ones_take_their_default() {
+        let read = |value| parse_number("BITS", value, 64, 0..=128);
+        assert_eq!(read(""), Ok(64));
+        assert_eq!(read(" 0 "), Ok(0));
+        assert_eq!(read("128"), Ok(128));
+        assert_eq!(read("129"), Err("BITS must be between 0 and 128".into()));
+        assert!(read("-1").is_err());
+        assert!(read("many").is_err());
     }
 
     #[test]
@@ -498,14 +414,6 @@ mod tests {
     #[test]
     fn rejects_bad_proxy_cidr() {
         assert!(parse_cidrs("127.0.0.1/33").is_err());
-    }
-
-    #[test]
-    fn validates_ipv6_rate_limit_prefix() {
-        assert_eq!(validate_ipv6_prefix_bits(0).unwrap(), 0);
-        assert_eq!(validate_ipv6_prefix_bits(64).unwrap(), 64);
-        assert_eq!(validate_ipv6_prefix_bits(128).unwrap(), 128);
-        assert!(validate_ipv6_prefix_bits(129).is_err());
     }
 
     #[test]

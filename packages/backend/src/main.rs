@@ -4,31 +4,32 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     handler::Handler,
     http::{
-        Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version,
-        header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE},
+        StatusCode,
+        header::{ALLOW, CONTENT_TYPE},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{MethodRouter, any, delete, get, post, put},
 };
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     server::graceful::GracefulShutdown,
 };
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, time::timeout};
-use tower_http::{
-    compression::{
-        CompressionLayer, Predicate,
-        predicate::{NotForContentType, SizeAbove},
-    },
-    services::ServeDir,
-    timeout::RequestBodyTimeoutLayer,
-};
+use tower_http::timeout::RequestBodyTimeoutLayer;
 use tower_service::Service as _;
 
 use nyanbin::{
-    AppState, config::Config, cors, csp, error::ApiError, health, note, status, store::Store,
+    AppState,
+    config::Config,
+    cors, csp,
+    error::ApiError,
+    frontend::Frontend,
+    note,
+    rate_limit::{self, Operation},
+    status,
+    store::Store,
 };
 
 /// Every request body but a commit's is a few dozen bytes of JSON.
@@ -55,88 +56,64 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let config = Config::from_env()?;
-    let store = Store::connect(
-        &config.redis_url,
-        config.redis_prefix.clone(),
-        config.redis_timeout,
-    )
-    .await?;
+    let store = Store::connect(&config).await?;
     store
         .ping()
         .await
         .map_err(|_| "Valkey readiness check failed".to_string())?;
     warn_on_memory_headroom(&config, &store).await;
+    let frontend = load_frontend(&config)?;
     let body_limit = config.http_body_limit();
     let listen_addr = config.listen_addr;
-    let state = Arc::new(AppState { config, store });
+    let state = Arc::new(AppState {
+        config,
+        store,
+        frontend,
+    });
     spawn_meter_resync(state.clone());
 
-    let notes = Router::new()
-        .route(
-            "/reserve",
-            post(note::reserve).route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                note::write_rate_limit,
-            )),
-        )
-        .route(
-            "/{id}",
-            put(note::commit.layer(DefaultBodyLimit::max(body_limit)))
-                .get(note::info)
-                .delete(note::delete_note)
-                .route_layer(middleware::from_fn_with_state(
-                    state.clone(),
-                    note::note_rate_limit,
-                )),
-        )
-        .route(
-            "/{id}/reveal",
-            // An envelope is base64 of ciphertext. Compression can only win
-            // back part of the base64 overhead, and it would run over
-            // megabytes on every reveal.
-            post(note::reveal)
-                .route_layer(middleware::from_fn_with_state(
-                    state.clone(),
-                    note::reveal_rate_limit,
-                ))
-                .route_layer(middleware::map_response(uncompressed)),
-        )
-        .route(
-            "/{id}/short",
-            post(note::create_short).route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                note::short_rate_limit,
-            )),
-        );
+    let commit = put(note::commit.layer(DefaultBodyLimit::max(body_limit)));
+    let limited = |operation, route: MethodRouter<Arc<AppState>>| {
+        let limit = (state.clone(), operation);
+        route.route_layer(middleware::from_fn_with_state(limit, rate_limit::enforce))
+    };
     let api = Router::new()
-        .nest("/notes", notes)
-        .route("/live", get(health::live))
-        .route("/ready", get(health::ready))
+        .route("/live", get(status::live))
+        .route("/ready", get(status::ready))
         .route("/status", get(status::get_status))
         .route("/openapi.json", get(status::openapi))
         .route(
+            "/notes/reserve",
+            limited(Operation::Reserve, post(note::reserve)),
+        )
+        .route(
+            "/notes/{id}",
+            limited(Operation::Commit, commit)
+                .merge(limited(Operation::Info, get(note::info)))
+                .merge(limited(Operation::Delete, delete(note::delete_note))),
+        )
+        .route(
+            "/notes/{id}/reveal",
+            limited(Operation::Reveal, post(note::reveal)),
+        )
+        .route(
+            "/notes/{id}/short",
+            limited(Operation::ShortCreate, post(note::create_short)),
+        )
+        .route(
             "/short/{code}",
-            get(note::resolve_short).route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                note::short_rate_limit,
-            )),
+            limited(Operation::ShortResolve, get(note::resolve_short)),
         )
         .fallback(api_not_found);
 
     let app = Router::new()
         .nest("/api", api)
+        // `nest` leaves this one path to the web app.
+        .route("/api/", any(api_not_found))
         .fallback(serve_frontend)
         // Commit raises its own limit to the envelope maximum.
         .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
         .layer(RequestBodyTimeoutLayer::new(BODY_IDLE_TIMEOUT))
-        .layer(
-            CompressionLayer::new()
-                .br(true)
-                .deflate(true)
-                .gzip(true)
-                .zstd(true)
-                .compress_when(compression_predicate()),
-        )
         .layer(middleware::from_fn(normalize_api_errors))
         .layer(middleware::from_fn_with_state(state.clone(), cors::cors))
         .layer(middleware::from_fn(csp::security_headers))
@@ -209,6 +186,16 @@ fn is_connection_error(error: &io::Error) -> bool {
     )
 }
 
+fn load_frontend(config: &Config) -> Result<Frontend, String> {
+    let root = config.frontend_path.display();
+    let frontend = Frontend::load(&config.frontend_path)
+        .map_err(|error| format!("could not read the web app in {root}: {error}"))?;
+    if !frontend.has_shell() {
+        eprintln!("warning: no index.html in {root}; only the API is served");
+    }
+    Ok(frontend)
+}
+
 /// The budget is compared with an estimate of the memory notes take.
 /// Counters, reservations, and allocator slack need room besides, or
 /// Valkey's noeviction limit refuses writes before the brownout begins.
@@ -226,31 +213,6 @@ async fn warn_on_memory_headroom(config: &Config, store: &Store) {
         ),
         _ => {}
     }
-}
-
-/// tower-http's default predicate with a higher floor: a response under
-/// 1 KiB gains little from compression. Fonts are left alone, since WOFF and
-/// WOFF2 are compressed already, and so is anything marked `Uncompressed`.
-fn compression_predicate() -> impl Predicate {
-    SizeAbove::new(1024)
-        .and(NotForContentType::GRPC)
-        .and(NotForContentType::IMAGES)
-        .and(NotForContentType::SSE)
-        .and(NotForContentType::const_new("font/woff"))
-        .and(compressible)
-}
-
-/// Response marker: the compression layer passes such a response through.
-#[derive(Clone, Copy)]
-struct Uncompressed;
-
-async fn uncompressed(mut response: Response) -> Response {
-    response.extensions_mut().insert(Uncompressed);
-    response
-}
-
-fn compressible(_: StatusCode, _: Version, _: &HeaderMap, extensions: &Extensions) -> bool {
-    extensions.get::<Uncompressed>().is_none()
 }
 
 /// Resolves on SIGTERM or SIGINT. The container runs this binary as PID 1,
@@ -281,103 +243,38 @@ async fn shutdown_signal() {
     }
 }
 
-/// Serves the static frontend. Content-hashed build output is cacheable
-/// forever; everything else must revalidate, so a deploy can never pair a
-/// heuristically cached shell with chunks that no longer exist.
 async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
-    let immutable = request.uri().path().starts_with("/_app/immutable/");
-    let mut response = resolve_frontend(&state.config.frontend_path, request).await;
-    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-        let policy = if immutable {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static(policy));
-    }
-    response
-}
-
-/// Static frontend resolution: exact file, then the SvelteKit-prerendered
-/// `{path}.html` for extensionless routes, then the SPA shell at 200 so
-/// client-side routes (`/note/{id}`) hydrate instead of surfacing a 404.
-async fn resolve_frontend(root: &Path, request: Request<Body>) -> Response {
-    let method = request.method().clone();
-    let headers = request.headers().clone();
-    let path = request.uri().path().trim_end_matches('/').to_owned();
-    if let Some(exact) = try_static(root, request).await {
-        return exact;
-    }
-    // A missing build asset is a real 404: the shell would hand HTML to a
-    // script, style, or font request.
-    if path.starts_with("/_app/") {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let last_segment = path.rsplit('/').next().unwrap_or("");
-    if !path.is_empty() && !last_segment.is_empty() && !last_segment.contains('.') {
-        // Delegate to ServeDir again so its path sanitization applies.
-        if let Ok(uri) = Uri::try_from(format!("{path}.html")) {
-            if let Some(page) = try_static(root, request_for(&method, &headers, uri)).await {
-                return page;
-            }
-        }
-    }
-    let shell = request_for(&method, &headers, Uri::from_static("/index.html"));
-    try_static(root, shell)
-        .await
-        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
-}
-
-/// The same request for another file. Its headers carry over, so pages and
-/// the shell are served precompressed and revalidate to 304 like any file.
-fn request_for(method: &Method, headers: &HeaderMap, uri: Uri) -> Request<Body> {
-    let mut request = Request::new(Body::empty());
-    *request.method_mut() = method.clone();
-    *request.uri_mut() = uri;
-    *request.headers_mut() = headers.clone();
-    request
-}
-
-/// Runs one request through `ServeDir`, returning `None` on 404 so callers
-/// can chain fallbacks. Filesystem failures surface as 500 rather than
-/// falling through to a misleading page. The build writes `.br` and `.gz`
-/// next to each compressible file, served when the client accepts them, so
-/// nothing is compressed per request.
-async fn try_static(root: &Path, request: Request<Body>) -> Option<Response> {
-    let mut files = ServeDir::new(root).precompressed_br().precompressed_gzip();
-    let response = match files.try_call(request).await {
-        Ok(response) => response.map(Body::new),
-        Err(_) => return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
-    };
-    (response.status() != StatusCode::NOT_FOUND).then_some(response)
+    let path = request.uri().path();
+    state
+        .frontend
+        .respond(request.method(), path, request.headers())
 }
 
 /// Keeps the storage ledger in step with the stored notes. Expired notes are
-/// already released on every commit. The first pass, at startup, is the full
-/// one: it enters notes the ledger is missing and re-measures the rest, and
-/// it repeats until it succeeds once. After that each pass only repairs a
-/// meter that drifted. Skipped when the budget is disabled.
+/// already released on every commit, so this only repairs what drifted.
+/// Skipped when the budget is disabled.
 fn spawn_meter_resync(state: Arc<AppState>) {
     if state.config.storage_budget_bytes == 0 {
         return;
     }
-    let interval = state.config.meter_resync_interval;
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
+        let mut ticker = tokio::time::interval(state.config.meter_resync_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut measured = false;
+        // At startup, a full pass: it enters notes the ledger is missing and
+        // re-measures the rest. It is repeated until it succeeds once.
+        // Errors are tolerated and never logged; the next tick retries.
         loop {
             // The first tick fires immediately.
             ticker.tick().await;
-            // Errors are tolerated; the next tick retries. Never log details.
-            if measured {
-                let _ = timeout(MAINTENANCE_TIMEOUT, state.store.recount_meter()).await;
-            } else {
-                let pass = timeout(MAINTENANCE_TIMEOUT, state.store.resync_meter()).await;
-                measured = matches!(pass, Ok(Ok(_)));
+            let pass = timeout(MAINTENANCE_TIMEOUT, state.store.resync_meter());
+            if matches!(pass.await, Ok(Ok(_))) {
+                break;
             }
+        }
+        // From then on, each pass re-sums the meter from the ledger.
+        loop {
+            ticker.tick().await;
+            let _ = timeout(MAINTENANCE_TIMEOUT, state.store.recount_meter()).await;
         }
     });
 }
@@ -404,37 +301,17 @@ async fn normalize_api_errors(request: Request<Body>, next: Next) -> Response {
     if is_json {
         return response;
     }
-    match response.status() {
-        StatusCode::METHOD_NOT_ALLOWED => {
-            let mut normalized = ApiError::new(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "method_not_allowed",
-                "Method not allowed",
-            )
-            .into_response();
-            // RFC 9110 requires the methods the route does allow.
-            if let Some(allow) = response.headers().get(ALLOW) {
-                normalized.headers_mut().insert(ALLOW, allow.clone());
-            }
-            normalized
-        }
-        StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            "Request body is too large",
-        )
-        .into_response(),
-        StatusCode::NOT_FOUND => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "route_not_found",
-            "API route not found",
-        )
-        .into_response(),
-        _ => ApiError::new(
-            response.status(),
-            "invalid_request",
-            "Request could not be processed",
-        )
-        .into_response(),
+    let status = response.status();
+    let (code, message) = match status {
+        StatusCode::METHOD_NOT_ALLOWED => ("method_not_allowed", "Method not allowed"),
+        StatusCode::PAYLOAD_TOO_LARGE => ("payload_too_large", "Request body is too large"),
+        StatusCode::NOT_FOUND => ("route_not_found", "API route not found"),
+        _ => ("invalid_request", "Request could not be processed"),
+    };
+    let mut normalized = ApiError::new(status, code, message).into_response();
+    // RFC 9110 requires a 405 to name the methods the route does allow.
+    if let Some(allow) = response.headers().get(ALLOW) {
+        normalized.headers_mut().insert(ALLOW, allow.clone());
     }
+    normalized
 }

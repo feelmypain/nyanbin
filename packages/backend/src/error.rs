@@ -3,7 +3,9 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde_json::json;
+
+use crate::store::StoreError;
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -11,13 +13,6 @@ pub struct ApiError {
     pub code: &'static str,
     pub message: &'static str,
     pub retry_after: Option<u64>,
-}
-
-#[derive(Serialize)]
-#[serde(deny_unknown_fields)]
-struct ErrorBody {
-    code: &'static str,
-    message: &'static str,
 }
 
 impl ApiError {
@@ -52,6 +47,14 @@ impl ApiError {
 
     pub const fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "note_not_found", "Note not found")
+    }
+
+    pub const fn invalid_delete_token() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "invalid_delete_token",
+            "Delete capability is invalid",
+        )
     }
 
     /// 429 with a mandatory Retry-After header (clamped to at least 1s).
@@ -90,16 +93,16 @@ impl ApiError {
     }
 }
 
+impl From<StoreError> for ApiError {
+    fn from(_: StoreError) -> Self {
+        Self::storage()
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response = (
-            self.status,
-            Json(ErrorBody {
-                code: self.code,
-                message: self.message,
-            }),
-        )
-            .into_response();
+        let body = json!({ "code": self.code, "message": self.message });
+        let mut response = (self.status, Json(body)).into_response();
         if let Some(seconds) = self.retry_after {
             response
                 .headers_mut()

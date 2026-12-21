@@ -1,36 +1,70 @@
+//! Everything the server keeps in Valkey. A note is in one of three states,
+//! and each script below moves it in a single step:
+//!
+//! - reserved: `reservation:{id}` holds the lifecycle and the delete hash
+//!   for a short time, until commit or until it runs out;
+//! - stored: `note:{id}` holds the envelope, with at least one read left;
+//! - gone: neither key exists, after the last read, a delete, a revocation,
+//!   or the expiry that Valkey enforces on the key itself.
+
 use redis::{
-    Script,
+    Cmd, FromRedisValue, Pipeline, RedisResult, Script, ScriptInvocation,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
-use std::{future::Future, sync::LazyLock, time::Duration};
+use std::{future::Future, str::FromStr, sync::LazyLock, time::Duration};
 use tokio::time::timeout;
 
 use crate::{
-    config::OpLimit,
-    note::{Lifecycle, StoredInfo},
+    config::{Config, PROTOCOL_VERSION, SMALL_NOTE_BYTES},
+    note::{CommitRequest, InfoLifecycle, InfoResponse, decoded_len},
+    rate_limit::Operation,
 };
 
-const RESERVE_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) ~= 0 or redis.call('EXISTS', KEYS[2]) ~= 0 then
-  return {'collision'}
+/// Starts every script. `ARGV[1]` is always the key prefix.
+const COMMON_LUA: &str = r#"
+local prefix = ARGV[1]
+local clock = redis.call('TIME')
+local now = tonumber(clock[1])
+local now_ms = now * 1000 + math.floor(tonumber(clock[2]) / 1000)
+-- Adds one to a counter for the current minute. Its name never holds
+-- anything about the client.
+local function count(name)
+  local key = prefix .. 'ctr:' .. name .. ':' .. math.floor(now / 60)
+  local total = redis.call('INCR', key)
+  redis.call('EXPIRE', key, 7200)
+  return total
 end
-local now = redis.call('TIME')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-local expires_at = string.format('%.0f', now_ms + tonumber(ARGV[1]) * 1000)
-redis.call('HSET', KEYS[1], 'expires_at', expires_at, 'max_reads', ARGV[2], 'delete_hash', ARGV[3])
-redis.call('EXPIRE', KEYS[1], ARGV[4])
-return {'ok', expires_at}
+-- The state of a note: 'missing', 'corrupt', or 'ok' followed by its expiry
+-- time and the fields asked for.
+local function read_note(key, ...)
+  if redis.call('EXISTS', key) == 0 then return 'missing' end
+  local fields = redis.call('HMGET', key, 'protocol', 'expires_at', ...)
+  if fields[1] ~= '1' or not fields[2] then return 'corrupt' end
+  if tonumber(fields[2]) <= now_ms then
+    redis.call('DEL', key)
+    return 'missing'
+  end
+  return 'ok', unpack(fields, 2)
+end
+-- Compares every character, so the time taken says nothing about a match.
+local function same_hash(stored, offered)
+  if not stored or string.len(stored) ~= 64 or string.len(offered) ~= 64 then return false end
+  local different = 0
+  for index = 1, 64 do
+    if string.byte(stored, index) ~= string.byte(offered, index) then different = 1 end
+  end
+  return different == 0
+end
 "#;
 
-// The storage ledger. Every script that adds or removes stored bytes gets
-// these three keys last and changes them together:
+// The storage ledger. Every script that adds or removes stored bytes changes
+// its three keys together:
 //   meter   the bytes held, which the storage guard compares to the budget
 //   expiry  sorted set of note id by expiry time, so notes that Valkey
 //           expires on its own can be found and released
 //   sizes   hash of note id to the bytes it holds
-// `LEDGER_LUA` is prepended to the scripts below that use it.
 const LEDGER_LUA: &str = r#"
-local meter_key, expiry_key, sizes_key = KEYS[#KEYS - 2], KEYS[#KEYS - 1], KEYS[#KEYS]
+local meter_key, expiry_key, sizes_key = prefix .. 'meter:bytes', prefix .. 'meter:expiry', prefix .. 'meter:sizes'
 local function hold(id, expires_at, size)
   redis.call('ZADD', expiry_key, expires_at, id)
   redis.call('HSET', sizes_key, id, size)
@@ -47,7 +81,7 @@ end
 -- Removes a stored note before its expiry: the short code that points at
 -- it, the note itself, and its hold on the ledger. Delete, revoke, and the
 -- final read all end a note here, so none of them can leave a part behind.
-local function remove_note(note_key, id, prefix)
+local function remove_note(note_key, id)
   local short_code = redis.call('HGET', note_key, 'short_code')
   if short_code then redis.call('DEL', prefix .. 'short:' .. short_code) end
   redis.call('DEL', note_key)
@@ -55,34 +89,37 @@ local function remove_note(note_key, id, prefix)
 end
 -- Releases notes whose expiry has passed, oldest first, at most 1000 per
 -- call. Returns true when the batch was full, so more may be waiting.
-local function reap(now_ms)
+local function reap()
   local expired = redis.call('ZRANGEBYSCORE', expiry_key, '-inf', now_ms, 'LIMIT', 0, 1000)
   for _, id in ipairs(expired) do release(id) end
   return #expired == 1000
 end
 "#;
 
-// KEYS: 1 reservation, 2 note, 3 writes_small_only switch, then the ledger
-// ARGV: 1 expires_at, 2 max_reads, 3 delete_hash, 4 envelope, 5 password,
-//       6 envelope bytes, 7 budget, 8 soft, 9 hard, 10 prefix, 11 small,
-//       12 bucket quota, 13 client bucket, 14 note id, 15 stored bytes
+// KEYS: 1 reservation, 2 note
+// ARGV: 2 seconds the note lives, 3 max_reads, 4 delete hash, 5 seconds the
+//       reservation lives
+const RESERVE_SCRIPT: &str = r#"
+if redis.call('EXISTS', KEYS[1]) ~= 0 or redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
+local expires_at = string.format('%.0f', now_ms + tonumber(ARGV[2]) * 1000)
+redis.call('HSET', KEYS[1], 'expires_at', expires_at, 'max_reads', ARGV[3], 'delete_hash', ARGV[4])
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return {'ok', expires_at}
+"#;
+
+// KEYS: 1 reservation, 2 note, 3 writes_small_only switch
+// ARGV: 2 note id, 3 expires_at, 4 max_reads, 5 delete hash, 6 envelope,
+//       7 password, 8 envelope bytes, 9 stored bytes, 10 budget, 11 small,
+//       12 client's hourly quota, 13 client bucket
 // The budget and the ledger count stored bytes (`stored_footprint`); the
 // small-note threshold and the hourly quota count decoded envelope bytes,
 // the unit clients see in `maxEnvelopeBytes`.
 const COMMIT_SCRIPT: &str = r#"
-local now = redis.call('TIME')
-local minute = math.floor(tonumber(now[1]) / 60)
-local function bump(name)
-  local key = ARGV[10] .. 'ctr:' .. name .. ':' .. minute
-  redis.call('INCR', key)
-  redis.call('EXPIRE', key, 7200)
-end
 if redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
-local values = redis.call('HMGET', KEYS[1], 'expires_at', 'max_reads', 'delete_hash')
-if values[1] ~= ARGV[1] or values[2] ~= ARGV[2] or values[3] ~= ARGV[3] then return {'mismatch'} end
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(ARGV[1]) <= now_ms then
+local reserved = redis.call('HMGET', KEYS[1], 'expires_at', 'max_reads', 'delete_hash')
+if reserved[1] ~= ARGV[3] or reserved[2] ~= ARGV[4] or reserved[3] ~= ARGV[5] then return {'mismatch'} end
+if tonumber(ARGV[3]) <= now_ms then
   redis.call('DEL', KEYS[1])
   return {'missing'}
 end
@@ -90,219 +127,166 @@ end
 -- batch drains over up to ten batches here; later commits and the periodic
 -- pass release whatever is left.
 for _ = 1, 10 do
-  if not reap(now_ms) then break end
+  if not reap() then break end
 end
-local size, stored = tonumber(ARGV[6]), tonumber(ARGV[15])
-local small = tonumber(ARGV[11])
-if redis.call('GET', KEYS[3]) == '1' and size > small then
-  bump('commit_pressure')
+local size, stored, budget = tonumber(ARGV[8]), tonumber(ARGV[9]), tonumber(ARGV[10])
+local large = size > tonumber(ARGV[11])
+local meter = tonumber(redis.call('GET', meter_key)) or 0
+-- From 90% of the budget only small notes are taken, from 98% none.
+local soft, hard = math.floor(budget / 10) * 9, math.floor(budget / 50) * 49
+if (large and redis.call('GET', KEYS[3]) == '1')
+  or (budget > 0 and (meter >= hard or meter + stored > budget or (large and meter >= soft))) then
+  count('commit_pressure')
   return {'pressure'}
 end
-local budget = tonumber(ARGV[7])
-if budget > 0 then
-  local meter = tonumber(redis.call('GET', meter_key)) or 0
-  if meter >= tonumber(ARGV[9]) or meter + stored > budget then
-    bump('commit_pressure')
-    return {'pressure'}
-  end
-  if meter >= tonumber(ARGV[8]) and size > small then
-    bump('commit_pressure')
-    return {'pressure'}
-  end
-end
 local quota = tonumber(ARGV[12])
-local bucket_key = ''
-if quota > 0 and ARGV[13] ~= '' then
-  local hour = math.floor(tonumber(now[1]) / 3600)
-  bucket_key = ARGV[10] .. 'bytes:' .. hour .. ':' .. ARGV[13]
+if quota > 0 then
+  local bucket_key = prefix .. 'bytes:' .. math.floor(now / 3600) .. ':' .. ARGV[13]
   local used = tonumber(redis.call('GET', bucket_key)) or 0
   if used + size > quota then
-    bump('commit_quota')
-    return {'bucket', tostring(3600 - (tonumber(now[1]) % 3600))}
+    count('commit_quota')
+    return {'quota', tostring(3600 - now % 3600)}
   end
-end
-redis.call('HSET', KEYS[2], 'protocol', '1', 'envelope', ARGV[4], 'expires_at', ARGV[1], 'max_reads', ARGV[2], 'remaining_reads', ARGV[2], 'delete_hash', ARGV[3], 'password_protected', ARGV[5])
-redis.call('PEXPIREAT', KEYS[2], ARGV[1])
-redis.call('DEL', KEYS[1])
-hold(ARGV[14], ARGV[1], stored)
-if bucket_key ~= '' then
   redis.call('INCRBY', bucket_key, size)
   redis.call('EXPIRE', bucket_key, 7200)
 end
+redis.call('HSET', KEYS[2], 'protocol', '1', 'envelope', ARGV[6], 'expires_at', ARGV[3], 'max_reads', ARGV[4], 'remaining_reads', ARGV[4], 'delete_hash', ARGV[5], 'password_protected', ARGV[7])
+redis.call('PEXPIREAT', KEYS[2], ARGV[3])
+redis.call('DEL', KEYS[1])
+hold(ARGV[2], ARGV[3], stored)
 return {'ok'}
 "#;
 
+// KEYS: 1 note
 const INFO_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
-local v = redis.call('HMGET', KEYS[1], 'protocol', 'expires_at', 'max_reads', 'remaining_reads', 'password_protected')
-if v[1] ~= '1' or not v[2] or v[3] == false or v[4] == false then return {'corrupt'} end
-local now = redis.call('TIME')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(v[2]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} end
-return {'ok', v[2], v[3], v[4], v[5] or '0'}
+local state, expires_at, max_reads, remaining, protected = read_note(KEYS[1], 'max_reads', 'remaining_reads', 'password_protected')
+if state ~= 'ok' then return {state} end
+if not max_reads or not remaining then return {'corrupt'} end
+return {'ok', expires_at, max_reads, remaining, protected or '0'}
 "#;
 
-// KEYS: 1 note, then the ledger; ARGV: 1 note id, 2 prefix
+// KEYS: 1 note; ARGV: 2 note id
 const REVEAL_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
-local v = redis.call('HMGET', KEYS[1], 'protocol', 'envelope', 'expires_at', 'max_reads', 'remaining_reads')
-if v[1] ~= '1' or not v[2] or not v[3] or v[4] == false or v[5] == false then return {'corrupt'} end
-local now = redis.call('TIME')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(v[3]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} end
-if v[4] ~= '' then
-  local remaining = tonumber(v[5])
-  if not remaining or remaining <= 0 then
-    remove_note(KEYS[1], ARGV[1], ARGV[2])
-    return {'missing'}
-  end
-  if remaining == 1 then
-    remove_note(KEYS[1], ARGV[1], ARGV[2])
-  else
+local state, _, envelope, max_reads, remaining = read_note(KEYS[1], 'envelope', 'max_reads', 'remaining_reads')
+if state ~= 'ok' then return {state} end
+if not envelope or not max_reads or not remaining then return {'corrupt'} end
+-- A note without a limit has an empty one.
+if max_reads ~= '' then
+  local left = tonumber(remaining) or 0
+  if left > 1 then
     redis.call('HINCRBY', KEYS[1], 'remaining_reads', -1)
+  else
+    remove_note(KEYS[1], ARGV[2])
+    if left < 1 then return {'missing'} end
   end
 end
-return {'ok', v[2]}
+return {'ok', envelope}
 "#;
 
-// KEYS: 1 note, then the ledger
-// ARGV: 1 candidate delete hash, 2 note id, 3 prefix
+// KEYS: 1 note; ARGV: 2 note id, 3 hash of the token offered
 const DELETE_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
-local stored = redis.call('HGET', KEYS[1], 'delete_hash')
-if not stored or string.len(stored) ~= 64 or string.len(ARGV[1]) ~= 64 then return 'invalid' end
-local different = 0
-for index = 1, 64 do
-  if string.byte(stored, index) ~= string.byte(ARGV[1], index) then different = 1 end
-end
-if different ~= 0 then return 'invalid' end
-remove_note(KEYS[1], ARGV[2], ARGV[3])
-return 'deleted'
-"#;
-
-const SHORT_CREATE_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
-local v = redis.call('HMGET', KEYS[1], 'expires_at', 'delete_hash', 'password_protected', 'short_code')
-if not v[1] or not v[2] then return {'corrupt'} end
-local now = redis.call('TIME')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(v[1]) <= now_ms then redis.call('DEL', KEYS[1]); return {'missing'} end
-if string.len(v[2]) ~= 64 or string.len(ARGV[1]) ~= 64 then return {'invalid'} end
-local different = 0
-for index = 1, 64 do
-  if string.byte(v[2], index) ~= string.byte(ARGV[1], index) then different = 1 end
-end
-if different ~= 0 then return {'invalid'} end
-if v[3] ~= '1' then return {'unprotected'} end
-if v[4] then return {'exists', v[4]} end
-if redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
-redis.call('SET', KEYS[2], ARGV[3])
-redis.call('PEXPIREAT', KEYS[2], v[1])
-redis.call('HSET', KEYS[1], 'short_code', ARGV[2])
+local state, _, delete_hash = read_note(KEYS[1], 'delete_hash')
+if state ~= 'ok' then return {state} end
+if not same_hash(delete_hash, ARGV[3]) then return {'forbidden'} end
+remove_note(KEYS[1], ARGV[2])
 return {'ok'}
 "#;
 
-// KEYS: 1 short; ARGV: 1 prefix. Counts hits and misses per minute (no
-// identifiers) and auto-arms the resolve_hardened tripwire on a miss surge.
-const SHORT_RESOLVE_SCRIPT: &str = r#"
-local now = redis.call('TIME')
-local minute = math.floor(tonumber(now[1]) / 60)
-local function bump(name)
-  local key = ARGV[1] .. 'ctr:' .. name .. ':' .. minute
-  local value = redis.call('INCR', key)
-  redis.call('EXPIRE', key, 7200)
-  return value
-end
-local function miss()
-  local misses = bump('short_resolve_miss')
-  local hits = tonumber(redis.call('GET', ARGV[1] .. 'ctr:short_resolve_hit:' .. minute)) or 0
-  if misses >= 30 and misses > 4 * hits then
-    -- A value without an expiry was set by an operator (`nyanbin-admin
-    -- switch`); the automatic ten minutes must not replace that hold.
-    local switch = ARGV[1] .. 'switch:resolve_hardened'
-    if redis.call('TTL', switch) ~= -1 then
-      redis.call('SET', switch, '1', 'EX', 600)
-    end
-  end
-end
-local id = redis.call('GET', KEYS[1])
-if not id then miss(); return {'missing'} end
-local note_key = ARGV[1] .. 'note:' .. id
-local v = redis.call('HMGET', note_key, 'protocol', 'expires_at')
-if v[1] ~= '1' or not v[2] then redis.call('DEL', KEYS[1]); miss(); return {'missing'} end
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(v[2]) <= now_ms then redis.call('DEL', note_key); redis.call('DEL', KEYS[1]); miss(); return {'missing'} end
-bump('short_resolve_hit')
-return {'ok', id}
+// KEYS: 1 note; ARGV: 2 note id
+const REVOKE_SCRIPT: &str = r#"
+if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
+remove_note(KEYS[1], ARGV[2])
+return {'ok'}
 "#;
 
-// KEYS: 1 address counter, 2 global counter, 3 block key, 4 disable switch,
-//       5 hardened switch
-// ARGV: 1 window, 2 address limit, 3 global limit, 4 prefix, 5 op name,
-//       6 hardened global (0 = none), 7 client bucket, 8 hardened address
-//       limit
-// Returns {1, 0} allowed; {0, retry_seconds} limited; {-2, 0} disabled.
-// A switch is on only when its value is '1', as `switch_on` reads it.
+// KEYS: 1 note, 2 short; ARGV: 2 note id, 3 hash of the token offered, 4 code
+const SHORT_CREATE_SCRIPT: &str = r#"
+local state, expires_at, delete_hash, protected, code = read_note(KEYS[1], 'delete_hash', 'password_protected', 'short_code')
+if state ~= 'ok' then return {state} end
+if not same_hash(delete_hash, ARGV[3]) then return {'forbidden'} end
+if protected ~= '1' then return {'unprotected'} end
+if code then return {'exists', code} end
+if redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
+redis.call('SET', KEYS[2], ARGV[2])
+redis.call('PEXPIREAT', KEYS[2], expires_at)
+redis.call('HSET', KEYS[1], 'short_code', ARGV[4])
+return {'ok'}
+"#;
+
+// KEYS: 1 short. Counts hits and misses per minute, and arms the
+// resolve_hardened tripwire when misses surge.
+const SHORT_RESOLVE_SCRIPT: &str = r#"
+local id = redis.call('GET', KEYS[1])
+if id then
+  if read_note(prefix .. 'note:' .. id) == 'ok' then
+    count('short_resolve_hit')
+    return {'ok', id}
+  end
+  redis.call('DEL', KEYS[1])
+end
+local misses = count('short_resolve_miss')
+local hits = tonumber(redis.call('GET', prefix .. 'ctr:short_resolve_hit:' .. math.floor(now / 60))) or 0
+if misses >= 30 and misses > 4 * hits then
+  -- A value without an expiry was set by an operator (`nyanbin-admin
+  -- switch`); the automatic ten minutes must not replace that hold.
+  local switch = prefix .. 'switch:resolve_hardened'
+  if redis.call('TTL', switch) ~= -1 then
+    redis.call('SET', switch, '1', 'EX', 600)
+  end
+end
+return {'missing'}
+"#;
+
+// KEYS: 1 client's counter, 2 global counter, 3 client's block,
+//       4 switch that turns the operation off, 5 hardened switch
+// ARGV: 2 window, 3 operation, 4 client bucket, 5 client's limit, 6 global
+//       limit, 7 and 8 the same while hardened (0 = never)
+// A switch is on only when its value is '1', as `Store::switches` reads it.
 const RATE_LIMIT_SCRIPT: &str = r#"
-local now = redis.call('TIME')
-local minute = math.floor(tonumber(now[1]) / 60)
-local function bump(name)
-  local key = ARGV[4] .. 'ctr:' .. name .. ':' .. minute
-  redis.call('INCR', key)
-  redis.call('EXPIRE', key, 7200)
-end
-bump(ARGV[5])
-if redis.call('GET', KEYS[4]) == '1' then
-  bump(ARGV[5] .. '_disabled')
-  return {-2, 0}
-end
-local function limited(counter_key, record_bucket)
-  local ttl = redis.call('TTL', counter_key)
-  if ttl < 0 then ttl = tonumber(ARGV[1]) end
-  bump(ARGV[5] .. '_limited')
-  if record_bucket then
-    local hour = math.floor(tonumber(now[1]) / 3600)
-    local rej = ARGV[4] .. 'rej:' .. ARGV[5] .. ':' .. hour
-    redis.call('ZINCRBY', rej, 1, ARGV[7])
-    redis.call('EXPIRE', rej, 7200)
+local window, operation = tonumber(ARGV[2]), ARGV[3]
+local function limited(key, by_client)
+  count(operation .. '_limited')
+  if by_client then
+    local rejected = prefix .. 'rej:' .. operation .. ':' .. math.floor(now / 3600)
+    redis.call('ZINCRBY', rejected, 1, ARGV[4])
+    redis.call('EXPIRE', rejected, 7200)
     -- Operator telemetry is advisory. Bound it so address rotation cannot
     -- exhaust Valkey through the rejection path itself.
-    local excess = redis.call('ZCARD', rej) - 1024
-    if excess > 0 then redis.call('ZREMRANGEBYRANK', rej, 0, excess - 1) end
+    local excess = redis.call('ZCARD', rejected) - 1024
+    if excess > 0 then redis.call('ZREMRANGEBYRANK', rejected, 0, excess - 1) end
   end
-  return {0, ttl}
+  local ttl = redis.call('TTL', key)
+  return {'limited', tostring(ttl < 0 and window or ttl)}
+end
+local function add(key)
+  local total = redis.call('INCR', key)
+  if total == 1 then redis.call('EXPIRE', key, window) end
+  return total
+end
+count(operation)
+if redis.call('GET', KEYS[4]) == '1' then
+  count(operation .. '_disabled')
+  return {'disabled'}
 end
 if redis.call('EXISTS', KEYS[3]) ~= 0 then return limited(KEYS[3], true) end
-local address_limit, global_limit = tonumber(ARGV[2]), tonumber(ARGV[3])
-if tonumber(ARGV[6]) > 0 and redis.call('GET', KEYS[5]) == '1' then
-  address_limit, global_limit = tonumber(ARGV[8]), tonumber(ARGV[6])
+local client_limit, global_limit = tonumber(ARGV[5]), tonumber(ARGV[6])
+if tonumber(ARGV[8]) > 0 and redis.call('GET', KEYS[5]) == '1' then
+  client_limit, global_limit = tonumber(ARGV[7]), tonumber(ARGV[8])
 end
-local global_count = tonumber(redis.call('GET', KEYS[2])) or 0
-if global_count >= global_limit then return limited(KEYS[2], false) end
-local address_count = redis.call('INCR', KEYS[1])
-if address_count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-if address_count > address_limit then return limited(KEYS[1], true) end
-global_count = redis.call('INCR', KEYS[2])
-if global_count == 1 then redis.call('EXPIRE', KEYS[2], ARGV[1]) end
-return {1, 0}
+if (tonumber(redis.call('GET', KEYS[2])) or 0) >= global_limit then return limited(KEYS[2], false) end
+if add(KEYS[1]) > client_limit then return limited(KEYS[1], true) end
+add(KEYS[2])
+return {'ok'}
 "#;
 
-// KEYS: 1 note, then the ledger; ARGV: 1 prefix, 2 note id
-const REVOKE_SCRIPT: &str = r#"
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-remove_note(KEYS[1], ARGV[2], ARGV[1])
-return 1
-"#;
-
-// KEYS: the ledger. Returns {1 while more expired notes wait, bytes held}.
+// Returns {1 while more expired notes wait, bytes held}.
 const REAP_SCRIPT: &str = r#"
-local now = redis.call('TIME')
-local more = reap(tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000))
+local more = reap()
 return {more and 1 or 0, tonumber(redis.call('GET', meter_key)) or 0}
 "#;
 
-// KEYS: the ledger. Sets the meter to the sum of the sizes the ledger holds,
-// which repairs a meter that drifted. Returns {bytes, notes}.
+// Sets the meter to the sum of the sizes the ledger holds, which repairs a
+// meter that drifted. Returns {bytes, notes}.
 const RECOUNT_SCRIPT: &str = r#"
 local total, start = 0, 0
 while true do
@@ -317,15 +301,15 @@ redis.call('SET', meter_key, total)
 return {total, redis.call('ZCARD', expiry_key)}
 "#;
 
-// KEYS: note keys, then the ledger; ARGV: an id and its stored bytes for
-// each of those notes, in order. Enters the notes the ledger does not hold
-// (stored before it existed, or after its keys were lost) and corrects the
-// size of those it holds under another measure, such as the decoded bytes
-// that earlier releases recorded. A note deleted since it was measured is
-// skipped. Returns {bytes, notes}.
+// KEYS: notes; ARGV: from 2, an id and its stored bytes for each of them, in
+// order. Enters the notes the ledger does not hold (stored before it
+// existed, or after its keys were lost) and corrects the size of those it
+// holds under another measure, such as the decoded bytes that earlier
+// releases recorded. A note deleted since it was measured is skipped.
+// Returns {bytes, notes}.
 const ADOPT_SCRIPT: &str = r#"
-for index = 1, #KEYS - 3 do
-  local note_key, id, size = KEYS[index], ARGV[index * 2 - 1], tonumber(ARGV[index * 2])
+for index, note_key in ipairs(KEYS) do
+  local id, size = ARGV[index * 2], tonumber(ARGV[index * 2 + 1])
   local expires_at = tonumber(redis.call('HGET', note_key, 'expires_at'))
   if expires_at then
     local held = tonumber(redis.call('HGET', sizes_key, id))
@@ -340,6 +324,28 @@ end
 return {tonumber(redis.call('GET', meter_key)) or 0, redis.call('ZCARD', expiry_key)}
 "#;
 
+fn script(body: &str) -> Script {
+    Script::new(&[COMMON_LUA, body].concat())
+}
+
+fn ledger_script(body: &str) -> Script {
+    script(&[LEDGER_LUA, body].concat())
+}
+
+// `Script::new` hashes its source on every call; build each script once.
+static RESERVE: LazyLock<Script> = LazyLock::new(|| script(RESERVE_SCRIPT));
+static COMMIT: LazyLock<Script> = LazyLock::new(|| ledger_script(COMMIT_SCRIPT));
+static INFO: LazyLock<Script> = LazyLock::new(|| script(INFO_SCRIPT));
+static REVEAL: LazyLock<Script> = LazyLock::new(|| ledger_script(REVEAL_SCRIPT));
+static DELETE: LazyLock<Script> = LazyLock::new(|| ledger_script(DELETE_SCRIPT));
+static REVOKE: LazyLock<Script> = LazyLock::new(|| ledger_script(REVOKE_SCRIPT));
+static SHORT_CREATE: LazyLock<Script> = LazyLock::new(|| script(SHORT_CREATE_SCRIPT));
+static SHORT_RESOLVE: LazyLock<Script> = LazyLock::new(|| script(SHORT_RESOLVE_SCRIPT));
+static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| script(RATE_LIMIT_SCRIPT));
+static REAP: LazyLock<Script> = LazyLock::new(|| ledger_script(REAP_SCRIPT));
+static RECOUNT: LazyLock<Script> = LazyLock::new(|| ledger_script(RECOUNT_SCRIPT));
+static ADOPT: LazyLock<Script> = LazyLock::new(|| ledger_script(ADOPT_SCRIPT));
+
 /// Fixed bytes a stored note costs besides its envelope: the note hash's
 /// other fields and their table entries, the key and its expiry, and the
 /// note's two ledger entries. Measured at about 460 bytes for the hash on
@@ -351,7 +357,7 @@ const NOTE_OVERHEAD_BYTES: u64 = 1024;
 /// allocator's size class, plus the fixed per-note cost. The storage budget
 /// and the ledger count this, so the budget tracks memory rather than the
 /// decoded size, which undercounts by half for typical notes.
-pub fn stored_footprint(envelope_chars: u64) -> u64 {
+fn stored_footprint(envelope_chars: u64) -> u64 {
     // String header and terminator, rounded up.
     allocation_size(envelope_chars + 16) + NOTE_OVERHEAD_BYTES
 }
@@ -367,42 +373,38 @@ fn allocation_size(bytes: u64) -> u64 {
     bytes.div_ceil(step) * step
 }
 
-fn ledger_script(body: &str) -> Script {
-    Script::new(&[LEDGER_LUA, body].concat())
+/// Operator switches, stored as plain keys so `nyanbin-admin` can flip them
+/// without restarting the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    WritesOff,
+    WritesSmallOnly,
+    ShortOff,
+    ResolveHardened,
 }
 
-// `Script::new` hashes its source on every call; build each script once.
-static RESERVE: LazyLock<Script> = LazyLock::new(|| Script::new(RESERVE_SCRIPT));
-static COMMIT: LazyLock<Script> = LazyLock::new(|| ledger_script(COMMIT_SCRIPT));
-static INFO: LazyLock<Script> = LazyLock::new(|| Script::new(INFO_SCRIPT));
-static REVEAL: LazyLock<Script> = LazyLock::new(|| ledger_script(REVEAL_SCRIPT));
-static DELETE: LazyLock<Script> = LazyLock::new(|| ledger_script(DELETE_SCRIPT));
-static SHORT_CREATE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_CREATE_SCRIPT));
-static SHORT_RESOLVE: LazyLock<Script> = LazyLock::new(|| Script::new(SHORT_RESOLVE_SCRIPT));
-static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| Script::new(RATE_LIMIT_SCRIPT));
-static REVOKE: LazyLock<Script> = LazyLock::new(|| ledger_script(REVOKE_SCRIPT));
-static REAP: LazyLock<Script> = LazyLock::new(|| ledger_script(REAP_SCRIPT));
-static RECOUNT: LazyLock<Script> = LazyLock::new(|| ledger_script(RECOUNT_SCRIPT));
-static ADOPT: LazyLock<Script> = LazyLock::new(|| ledger_script(ADOPT_SCRIPT));
+impl Switch {
+    pub const ALL: [Self; 4] = [
+        Self::WritesOff,
+        Self::WritesSmallOnly,
+        Self::ShortOff,
+        Self::ResolveHardened,
+    ];
 
-pub const SWITCH_NAMES: [&str; 4] = [
-    "writes_off",
-    "short_off",
-    "writes_small_only",
-    "resolve_hardened",
-];
-
-#[derive(Clone)]
-pub struct Store {
-    manager: ConnectionManager,
-    prefix: String,
-    timeout: Duration,
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WritesOff => "writes_off",
+            Self::WritesSmallOnly => "writes_small_only",
+            Self::ShortOff => "short_off",
+            Self::ResolveHardened => "resolve_hardened",
+        }
+    }
 }
 
 /// A Valkey command failed, timed out, or answered in an unexpected shape.
 /// The cause is dropped on purpose: callers map this to their own error, and
 /// nothing about a request can reach a log or a response through it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreError;
 
 impl std::fmt::Display for StoreError {
@@ -413,12 +415,7 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReserveResult {
-    Created { expires_at: u64 },
-    Collision,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum CommitResult {
     Created,
     Missing,
@@ -426,192 +423,156 @@ pub enum CommitResult {
     Collision,
     /// Storage budget brownout: the commit was rejected under pressure.
     Pressure,
-    /// Per-client hourly byte quota exhausted; retry after the given seconds.
+    /// The client's hourly byte quota is used up until the hour ends.
     QuotaExceeded {
         retry_after: u64,
     },
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+
+#[derive(Debug)]
 pub enum ShortCreateResult {
     Created,
     Exists { code: String },
     Collision,
     Missing,
-    Invalid,
+    Forbidden,
     Unprotected,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+
+#[derive(Debug)]
 pub enum DeleteResult {
     Deleted,
     Missing,
-    Invalid,
+    Forbidden,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+
+#[derive(Debug)]
 pub enum RateDecision {
     Allowed,
     Limited {
         retry_after: u64,
     },
-    /// The operation's kill switch is armed.
+    /// The operation's switch is on.
     Disabled,
 }
 
-/// Operator kill switches, stored as plain keys so `nyanbin-admin` can flip
-/// them without restarting the service.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Switches {
-    pub writes_off: bool,
-    pub short_off: bool,
-    pub writes_small_only: bool,
-    pub resolve_hardened: bool,
-}
-
-/// Inputs for commit-time storage accounting. The budget thresholds count
-/// stored bytes, like `stored_bytes`; the small-note threshold and the
-/// hourly quota count decoded envelope bytes, like `envelope_bytes`.
-#[derive(Debug, Clone)]
-pub struct CommitQuota {
-    pub envelope_bytes: u64,
-    pub stored_bytes: u64,
-    pub budget_bytes: u64,
-    pub soft_bytes: u64,
-    pub hard_bytes: u64,
-    pub small_bytes: u64,
-    pub bucket_quota: u64,
-    /// Pseudonymous client bucket; empty disables per-client byte quotas.
-    pub client_bucket: String,
-}
-
-/// One rate-limit check. `disable_switch` is None for operations without a
-/// kill switch; `hardened` holds the limits that replace `limit` while the
-/// `resolve_hardened` tripwire is armed, for operations it guards.
-#[derive(Debug, Clone, Copy)]
-pub struct RateCheck<'a> {
-    pub operation: &'a str,
-    pub bucket: &'a str,
-    pub window: Duration,
-    pub limit: OpLimit,
-    pub disable_switch: Option<&'a str>,
-    pub hardened: Option<OpLimit>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct MeterSnapshot {
     pub bytes: u64,
     pub notes: u64,
 }
 
-impl MeterSnapshot {
-    /// From a ledger script's `{meter, notes}` reply.
-    fn from_reply((bytes, notes): (i64, u64)) -> Self {
-        Self {
-            bytes: bytes.max(0) as u64,
-            notes,
-        }
-    }
+/// What a script answers: the state it found or reached, then its values.
+type Reply = Vec<String>;
+
+fn state(reply: &Reply) -> (&str, &[String]) {
+    reply
+        .split_first()
+        .map_or(("", &[]), |(state, values)| (state, values))
+}
+
+fn number<T: FromStr>(value: &str) -> Result<T, StoreError> {
+    value.parse().map_err(|_| StoreError)
+}
+
+/// A read limit is stored as an empty string when there is none.
+fn read_count(value: &str) -> Result<Option<u32>, StoreError> {
+    (!value.is_empty()).then(|| number(value)).transpose()
+}
+
+#[derive(Clone)]
+pub struct Store {
+    manager: ConnectionManager,
+    prefix: String,
+    timeout: Duration,
 }
 
 impl Store {
-    pub async fn connect(
-        url: &str,
-        prefix: String,
-        command_timeout: Duration,
-    ) -> Result<Self, String> {
-        let client =
-            redis::Client::open(url).map_err(|_| "invalid NYANBIN_REDIS_URL".to_string())?;
+    pub async fn connect(config: &Config) -> Result<Self, String> {
+        let client = redis::Client::open(config.redis_url.as_str())
+            .map_err(|_| "invalid NYANBIN_REDIS_URL".to_string())?;
         // The manager's built-in defaults (500 ms per response, 1 s per
         // connection attempt) would otherwise cap the configured timeout.
         let manager_config = ConnectionManagerConfig::new()
-            .set_connection_timeout(Some(command_timeout))
-            .set_response_timeout(Some(command_timeout));
+            .set_connection_timeout(Some(config.redis_timeout))
+            .set_response_timeout(Some(config.redis_timeout));
         let connecting = ConnectionManager::new_with_config(client, manager_config);
-        let manager = timeout(command_timeout, connecting)
+        let manager = timeout(config.redis_timeout, connecting)
             .await
             .map_err(|_| "timed out connecting to Valkey".to_string())?
             .map_err(|_| "could not connect to Valkey".to_string())?;
         Ok(Self {
             manager,
-            prefix,
-            timeout: command_timeout,
+            prefix: config.redis_prefix.clone(),
+            timeout: config.redis_timeout,
         })
     }
 
-    fn reservation_key(&self, id: &str) -> String {
-        format!("{}reservation:{id}", self.prefix)
+    fn key(&self, kind: &str, name: &str) -> String {
+        format!("{}{kind}:{name}", self.prefix)
     }
-    fn note_key(&self, id: &str) -> String {
-        format!("{}note:{id}", self.prefix)
-    }
-    fn short_key(&self, code: &str) -> String {
-        format!("{}short:{code}", self.prefix)
-    }
-    fn rate_key(&self, operation: &str, bucket: &str) -> String {
-        format!("{}rate:{operation}:{bucket}", self.prefix)
-    }
-    /// The storage ledger: the last three KEYS of every `ledger_script`.
-    fn ledger_keys(&self) -> [String; 3] {
-        [
-            format!("{}meter:bytes", self.prefix),
-            format!("{}meter:expiry", self.prefix),
-            format!("{}meter:sizes", self.prefix),
-        ]
-    }
-    fn switch_key(&self, name: &str) -> String {
-        format!("{}switch:{name}", self.prefix)
-    }
-    fn block_key(&self, bucket: &str) -> String {
-        format!("{}block:{bucket}", self.prefix)
+
+    fn switch_key(&self, switch: Switch) -> String {
+        self.key("switch", switch.name())
     }
 
     async fn timed<T>(
         &self,
-        future: impl Future<Output = redis::RedisResult<T>>,
+        answer: impl Future<Output = RedisResult<T>>,
     ) -> Result<T, StoreError> {
-        timeout(self.timeout, future)
+        timeout(self.timeout, answer)
             .await
             .map_err(|_| StoreError)?
             .map_err(|_| StoreError)
     }
 
-    pub async fn ping(&self) -> Result<(), StoreError> {
-        let mut connection = self.manager.clone();
-        let response: String = self
-            .timed(redis::cmd("PING").query_async(&mut connection))
-            .await?;
-        if response == "PONG" {
-            Ok(())
-        } else {
-            Err(StoreError)
-        }
+    async fn query<T: FromRedisValue>(&self, command: &Cmd) -> Result<T, StoreError> {
+        self.timed(command.query_async(&mut self.manager.clone()))
+            .await
     }
 
+    async fn query_all<T: FromRedisValue>(&self, commands: &Pipeline) -> Result<T, StoreError> {
+        self.timed(commands.query_async(&mut self.manager.clone()))
+            .await
+    }
+
+    fn call(&self, script: &'static Script) -> ScriptInvocation<'static> {
+        script.arg(&self.prefix)
+    }
+
+    async fn run<T: FromRedisValue>(&self, call: &ScriptInvocation<'_>) -> Result<T, StoreError> {
+        self.timed(call.invoke_async(&mut self.manager.clone()))
+            .await
+    }
+
+    pub async fn ping(&self) -> Result<(), StoreError> {
+        let answer: String = self.query(&redis::cmd("PING")).await?;
+        (answer == "PONG").then_some(()).ok_or(StoreError)
+    }
+
+    /// Returns when the note will expire, or None when the id is taken.
     pub async fn reserve(
         &self,
         id: &str,
-        expires_in: Duration,
+        expires_in: u64,
         max_reads: Option<u32>,
         delete_hash: &str,
         ttl: Duration,
-    ) -> Result<ReserveResult, StoreError> {
-        let mut connection = self.manager.clone();
-        let max_reads = max_reads.map(|v| v.to_string()).unwrap_or_default();
-        let result: Vec<String> = self
-            .timed(
-                RESERVE
-                    .key(self.reservation_key(id))
-                    .key(self.note_key(id))
-                    .arg(expires_in.as_secs())
-                    .arg(max_reads)
+    ) -> Result<Option<u64>, StoreError> {
+        let reply = self
+            .run(
+                self.call(&RESERVE)
+                    .key(self.key("reservation", id))
+                    .key(self.key("note", id))
+                    .arg(expires_in)
+                    .arg(max_reads.map(|reads| reads.to_string()).unwrap_or_default())
                     .arg(delete_hash)
-                    .arg(ttl.as_secs())
-                    .invoke_async(&mut connection),
+                    .arg(ttl.as_secs()),
             )
             .await?;
-        match result.first().map(String::as_str) {
-            Some("ok") if result.len() == 2 => Ok(ReserveResult::Created {
-                expires_at: result[1].parse().map_err(|_| StoreError)?,
-            }),
-            Some("collision") if result.len() == 1 => Ok(ReserveResult::Collision),
+        match state(&reply) {
+            ("ok", [expires_at]) => number(expires_at).map(Some),
+            ("collision", _) => Ok(None),
             _ => Err(StoreError),
         }
     }
@@ -619,293 +580,218 @@ impl Store {
     pub async fn commit(
         &self,
         id: &str,
-        lifecycle: &Lifecycle,
-        delete_hash: &str,
-        envelope: &str,
-        password_protected: bool,
-        quota: &CommitQuota,
+        request: &CommitRequest,
+        client_bucket: &str,
+        config: &Config,
     ) -> Result<CommitResult, StoreError> {
-        let mut connection = self.manager.clone();
-        let max_reads = lifecycle
-            .max_reads
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let result: Vec<String> = self
-            .timed(
-                COMMIT
-                    .key(self.reservation_key(id))
-                    .key(self.note_key(id))
-                    .key(self.switch_key("writes_small_only"))
-                    .key(&self.ledger_keys())
-                    .arg(lifecycle.expires_at)
-                    .arg(max_reads)
-                    .arg(delete_hash)
-                    .arg(envelope)
-                    .arg(if password_protected { "1" } else { "0" })
-                    .arg(quota.envelope_bytes)
-                    .arg(quota.budget_bytes)
-                    .arg(quota.soft_bytes)
-                    .arg(quota.hard_bytes)
-                    .arg(&self.prefix)
-                    .arg(quota.small_bytes)
-                    .arg(quota.bucket_quota)
-                    .arg(&quota.client_bucket)
+        let lifecycle = &request.lifecycle;
+        let envelope_chars = request.envelope.len() as u64;
+        let reply = self
+            .run(
+                self.call(&COMMIT)
+                    .key(self.key("reservation", id))
+                    .key(self.key("note", id))
+                    .key(self.switch_key(Switch::WritesSmallOnly))
                     .arg(id)
-                    .arg(quota.stored_bytes)
-                    .invoke_async(&mut connection),
+                    .arg(lifecycle.expires_at)
+                    .arg(
+                        lifecycle
+                            .max_reads
+                            .map(|reads| reads.to_string())
+                            .unwrap_or_default(),
+                    )
+                    .arg(&request.delete_token_hash)
+                    .arg(&request.envelope)
+                    .arg(u8::from(request.password_protected))
+                    .arg(decoded_len(envelope_chars))
+                    .arg(stored_footprint(envelope_chars))
+                    .arg(config.storage_budget_bytes)
+                    .arg(SMALL_NOTE_BYTES)
+                    .arg(config.bucket_bytes_per_hour)
+                    .arg(client_bucket),
             )
             .await?;
-        match result.first().map(String::as_str) {
-            Some("ok") => Ok(CommitResult::Created),
-            Some("missing") => Ok(CommitResult::Missing),
-            Some("mismatch") => Ok(CommitResult::Mismatch),
-            Some("collision") => Ok(CommitResult::Collision),
-            Some("pressure") => Ok(CommitResult::Pressure),
-            Some("bucket") if result.len() == 2 => Ok(CommitResult::QuotaExceeded {
-                retry_after: result[1].parse().map_err(|_| StoreError)?,
+        match state(&reply) {
+            ("ok", _) => Ok(CommitResult::Created),
+            ("missing", _) => Ok(CommitResult::Missing),
+            ("mismatch", _) => Ok(CommitResult::Mismatch),
+            ("collision", _) => Ok(CommitResult::Collision),
+            ("pressure", _) => Ok(CommitResult::Pressure),
+            ("quota", [retry_after]) => Ok(CommitResult::QuotaExceeded {
+                retry_after: number(retry_after)?,
             }),
             _ => Err(StoreError),
         }
     }
 
-    pub async fn info(&self, id: &str) -> Result<Option<StoredInfo>, StoreError> {
-        let mut connection = self.manager.clone();
-        let values: Vec<String> = self
-            .timed(INFO.key(self.note_key(id)).invoke_async(&mut connection))
-            .await?;
-        match values.first().map(String::as_str) {
-            Some("missing") => Ok(None),
-            Some("ok") if values.len() == 5 => {
-                let expires_at = values[1].parse().map_err(|_| StoreError)?;
-                let max_reads = optional_u32(&values[2])?;
-                let remaining_reads = optional_u32(&values[3])?;
-                let password_protected = values[4] == "1";
-                Ok(Some(StoredInfo {
-                    expires_at,
-                    max_reads,
-                    remaining_reads,
-                    password_protected,
-                }))
-            }
+    pub async fn info(&self, id: &str) -> Result<Option<InfoResponse>, StoreError> {
+        let reply = self.run(self.call(&INFO).key(self.key("note", id))).await?;
+        match state(&reply) {
+            ("ok", [expires_at, max_reads, remaining_reads, password]) => Ok(Some(InfoResponse {
+                protocol: PROTOCOL_VERSION,
+                lifecycle: InfoLifecycle {
+                    expires_at: number(expires_at)?,
+                    max_reads: read_count(max_reads)?,
+                    remaining_reads: read_count(remaining_reads)?,
+                },
+                password_protected: password == "1",
+            })),
+            ("missing", _) => Ok(None),
             _ => Err(StoreError),
         }
     }
 
+    /// Takes one read of a note, the last of which ends it.
     pub async fn reveal(&self, id: &str) -> Result<Option<String>, StoreError> {
-        let mut connection = self.manager.clone();
-        let mut values: Vec<String> = self
-            .timed(
-                REVEAL
-                    .key(self.note_key(id))
-                    .key(&self.ledger_keys())
-                    .arg(id)
-                    .arg(&self.prefix)
-                    .invoke_async(&mut connection),
-            )
+        let mut reply = self
+            .run(self.call(&REVEAL).key(self.key("note", id)).arg(id))
             .await?;
-        match values.first().map(String::as_str) {
-            Some("missing") => Ok(None),
-            Some("ok") if values.len() == 2 => Ok(values.pop()),
+        match state(&reply) {
+            ("ok", [_]) => Ok(reply.pop()),
+            ("missing", _) => Ok(None),
             _ => Err(StoreError),
         }
     }
 
-    pub async fn delete(&self, id: &str, candidate_hash: &str) -> Result<DeleteResult, StoreError> {
-        let mut connection = self.manager.clone();
-        let result: String = self
-            .timed(
-                DELETE
-                    .key(self.note_key(id))
-                    .key(&self.ledger_keys())
-                    .arg(candidate_hash)
+    pub async fn delete(&self, id: &str, offered_hash: &str) -> Result<DeleteResult, StoreError> {
+        let reply = self
+            .run(
+                self.call(&DELETE)
+                    .key(self.key("note", id))
                     .arg(id)
-                    .arg(&self.prefix)
-                    .invoke_async(&mut connection),
+                    .arg(offered_hash),
             )
             .await?;
-        match result.as_str() {
-            "deleted" => Ok(DeleteResult::Deleted),
-            "missing" => Ok(DeleteResult::Missing),
-            "invalid" => Ok(DeleteResult::Invalid),
+        match state(&reply) {
+            ("ok", _) => Ok(DeleteResult::Deleted),
+            ("missing", _) => Ok(DeleteResult::Missing),
+            ("forbidden", _) => Ok(DeleteResult::Forbidden),
             _ => Err(StoreError),
         }
+    }
+
+    /// Operator revocation: deletes a note (and its short code) without a
+    /// delete token. Returns true when the note existed.
+    pub async fn revoke(&self, id: &str) -> Result<bool, StoreError> {
+        let reply = self
+            .run(self.call(&REVOKE).key(self.key("note", id)).arg(id))
+            .await?;
+        Ok(state(&reply).0 == "ok")
     }
 
     pub async fn create_short(
         &self,
         id: &str,
-        candidate_hash: &str,
+        offered_hash: &str,
         code: &str,
     ) -> Result<ShortCreateResult, StoreError> {
-        let mut connection = self.manager.clone();
-        let mut result: Vec<String> = self
-            .timed(
-                SHORT_CREATE
-                    .key(self.note_key(id))
-                    .key(self.short_key(code))
-                    .arg(candidate_hash)
-                    .arg(code)
+        let reply = self
+            .run(
+                self.call(&SHORT_CREATE)
+                    .key(self.key("note", id))
+                    .key(self.key("short", code))
                     .arg(id)
-                    .invoke_async(&mut connection),
+                    .arg(offered_hash)
+                    .arg(code),
             )
             .await?;
-        match result.first().map(String::as_str) {
-            Some("ok") if result.len() == 1 => Ok(ShortCreateResult::Created),
-            Some("exists") if result.len() == 2 => Ok(ShortCreateResult::Exists {
-                code: result.swap_remove(1),
-            }),
-            Some("collision") if result.len() == 1 => Ok(ShortCreateResult::Collision),
-            Some("missing") if result.len() == 1 => Ok(ShortCreateResult::Missing),
-            Some("invalid") if result.len() == 1 => Ok(ShortCreateResult::Invalid),
-            Some("unprotected") if result.len() == 1 => Ok(ShortCreateResult::Unprotected),
+        match state(&reply) {
+            ("ok", _) => Ok(ShortCreateResult::Created),
+            ("exists", [code]) => Ok(ShortCreateResult::Exists { code: code.clone() }),
+            ("collision", _) => Ok(ShortCreateResult::Collision),
+            ("missing", _) => Ok(ShortCreateResult::Missing),
+            ("forbidden", _) => Ok(ShortCreateResult::Forbidden),
+            ("unprotected", _) => Ok(ShortCreateResult::Unprotected),
             _ => Err(StoreError),
         }
     }
 
     pub async fn resolve_short(&self, code: &str) -> Result<Option<String>, StoreError> {
-        let mut connection = self.manager.clone();
-        let mut values: Vec<String> = self
-            .timed(
-                SHORT_RESOLVE
-                    .key(self.short_key(code))
-                    .arg(&self.prefix)
-                    .invoke_async(&mut connection),
-            )
+        let mut reply = self
+            .run(self.call(&SHORT_RESOLVE).key(self.key("short", code)))
             .await?;
-        match values.first().map(String::as_str) {
-            Some("missing") if values.len() == 1 => Ok(None),
-            Some("ok") if values.len() == 2 => Ok(values.pop()),
+        match state(&reply) {
+            ("ok", [_]) => Ok(reply.pop()),
+            ("missing", _) => Ok(None),
             _ => Err(StoreError),
         }
     }
 
-    pub async fn rate_limit(&self, check: RateCheck<'_>) -> Result<RateDecision, StoreError> {
-        let mut connection = self.manager.clone();
-        // A switch name that is never set, for operations without one.
-        let disable_key = self.switch_key(check.disable_switch.unwrap_or("none"));
-        let counts: Vec<i64> = self
-            .timed(
-                RATE_LIMIT
-                    .key(format!(
-                        "{}rate:{}:address:{}",
-                        self.prefix, check.operation, check.bucket
-                    ))
-                    .key(self.rate_key(check.operation, "global"))
-                    .key(self.block_key(check.bucket))
-                    .key(disable_key)
-                    .key(self.switch_key("resolve_hardened"))
-                    .arg(check.window.as_secs())
-                    .arg(check.limit.address)
-                    .arg(check.limit.global)
-                    .arg(&self.prefix)
-                    .arg(check.operation)
-                    .arg(check.hardened.map_or(0, |limit| limit.global))
-                    .arg(check.bucket)
-                    .arg(check.hardened.map_or(0, |limit| limit.address))
-                    .invoke_async(&mut connection),
+    pub async fn rate_limit(
+        &self,
+        operation: Operation,
+        client_bucket: &str,
+        config: &Config,
+    ) -> Result<RateDecision, StoreError> {
+        let name = operation.name();
+        // A switch that is never set, for operations that cannot be off.
+        let switch = operation.switch().map_or("none", Switch::name);
+        let limit = config.rate_limits.get(operation);
+        let hardened = config.rate_limits.hardened(operation).unwrap_or_default();
+        let reply = self
+            .run(
+                self.call(&RATE_LIMIT)
+                    .key(self.key("rate", &format!("{name}:address:{client_bucket}")))
+                    .key(self.key("rate", &format!("{name}:global")))
+                    .key(self.key("block", client_bucket))
+                    .key(self.key("switch", switch))
+                    .key(self.switch_key(Switch::ResolveHardened))
+                    .arg(config.rate_limit_window.as_secs())
+                    .arg(name)
+                    .arg(client_bucket)
+                    .arg(limit.client)
+                    .arg(limit.global)
+                    .arg(hardened.client)
+                    .arg(hardened.global),
             )
             .await?;
-        match counts.as_slice() {
-            [1, _] => Ok(RateDecision::Allowed),
-            [0, retry] => Ok(RateDecision::Limited {
-                retry_after: u64::try_from(*retry).unwrap_or(1).max(1),
-            }),
-            [-2, _] => Ok(RateDecision::Disabled),
-            _ => Err(StoreError),
-        }
-    }
-
-    pub async fn switches(&self) -> Result<Switches, StoreError> {
-        let mut connection = self.manager.clone();
-        let values: Vec<Option<String>> = self
-            .timed(
-                redis::cmd("MGET")
-                    .arg(self.switch_key("writes_off"))
-                    .arg(self.switch_key("short_off"))
-                    .arg(self.switch_key("writes_small_only"))
-                    .arg(self.switch_key("resolve_hardened"))
-                    .query_async(&mut connection),
-            )
-            .await?;
-        match values.as_slice() {
-            [writes, short, small, hardened] => Ok(Switches {
-                writes_off: switch_on(writes),
-                short_off: switch_on(short),
-                writes_small_only: switch_on(small),
-                resolve_hardened: switch_on(hardened),
+        match state(&reply) {
+            ("ok", _) => Ok(RateDecision::Allowed),
+            ("disabled", _) => Ok(RateDecision::Disabled),
+            ("limited", [retry_after]) => Ok(RateDecision::Limited {
+                retry_after: number(retry_after)?,
             }),
             _ => Err(StoreError),
         }
     }
 
-    pub async fn set_switch(&self, name: &str, enabled: bool) -> Result<(), StoreError> {
-        if !SWITCH_NAMES.contains(&name) {
-            return Err(StoreError);
-        }
-        let mut connection = self.manager.clone();
-        if enabled {
-            let _: String = self
-                .timed(
-                    redis::cmd("SET")
-                        .arg(self.switch_key(name))
-                        .arg("1")
-                        .query_async(&mut connection),
-                )
-                .await?;
+    /// Which switches are on, in the order of `Switch::ALL`.
+    pub async fn switches(&self) -> Result<[bool; Switch::ALL.len()], StoreError> {
+        let keys = Switch::ALL.map(|switch| self.switch_key(switch));
+        let values: [Option<String>; Switch::ALL.len()] =
+            self.query(redis::cmd("MGET").arg(&keys)).await?;
+        Ok(values.map(|value| value.as_deref() == Some("1")))
+    }
+
+    pub async fn set_switch(&self, switch: Switch, on: bool) -> Result<(), StoreError> {
+        let key = self.switch_key(switch);
+        if on {
+            self.query(redis::cmd("SET").arg(key).arg(1)).await
         } else {
-            let _: i64 = self
-                .timed(
-                    redis::cmd("DEL")
-                        .arg(self.switch_key(name))
-                        .query_async(&mut connection),
-                )
-                .await?;
+            self.query(redis::cmd("DEL").arg(key)).await
         }
-        Ok(())
     }
 
     pub async fn block_bucket(&self, bucket: &str, ttl: Duration) -> Result<(), StoreError> {
-        let mut connection = self.manager.clone();
-        let _: String = self
-            .timed(
-                redis::cmd("SET")
-                    .arg(self.block_key(bucket))
-                    .arg("1")
-                    .arg("EX")
-                    .arg(ttl.as_secs().max(1))
-                    .query_async(&mut connection),
-            )
-            .await?;
-        Ok(())
+        let mut set = redis::cmd("SET");
+        set.arg(self.key("block", bucket)).arg(1);
+        self.query(set.arg("EX").arg(ttl.as_secs().max(1))).await
     }
 
     pub async fn unblock_bucket(&self, bucket: &str) -> Result<bool, StoreError> {
-        let mut connection = self.manager.clone();
-        let removed: i64 = self
-            .timed(
-                redis::cmd("DEL")
-                    .arg(self.block_key(bucket))
-                    .query_async(&mut connection),
-            )
-            .await?;
-        Ok(removed == 1)
+        self.query(redis::cmd("DEL").arg(self.key("block", bucket)))
+            .await
     }
 
-    pub async fn blocked_bucket_count(&self) -> Result<u64, StoreError> {
-        Ok(self
-            .scan_keys(&format!("{}block:*", self.prefix))
-            .await?
-            .len() as u64)
+    pub async fn blocked_bucket_count(&self) -> Result<usize, StoreError> {
+        Ok(self.scan_keys(&self.key("block", "*")).await?.len())
     }
 
     /// Stored bytes held right now, after releasing whatever has expired.
     pub async fn meter_bytes(&self) -> Result<u64, StoreError> {
-        let mut connection = self.manager.clone();
         loop {
-            let (more, bytes): (i64, i64) = self
-                .timed(REAP.key(&self.ledger_keys()).invoke_async(&mut connection))
-                .await?;
-            if more == 0 {
+            let (more, bytes): (bool, i64) = self.run(&self.call(&REAP)).await?;
+            if !more {
                 return Ok(bytes.max(0) as u64);
             }
         }
@@ -917,15 +803,7 @@ impl Store {
     /// between is never overwritten.
     pub async fn recount_meter(&self) -> Result<MeterSnapshot, StoreError> {
         self.meter_bytes().await?;
-        let mut connection = self.manager.clone();
-        let reply = self
-            .timed(
-                RECOUNT
-                    .key(&self.ledger_keys())
-                    .invoke_async(&mut connection),
-            )
-            .await?;
-        Ok(MeterSnapshot::from_reply(reply))
+        self.measure(&self.call(&RECOUNT)).await
     }
 
     /// Full reconciliation, run at startup and by `nyanbin-admin resync`: a
@@ -935,151 +813,107 @@ impl Store {
     /// periodic repair leaves it out.
     pub async fn resync_meter(&self) -> Result<MeterSnapshot, StoreError> {
         let mut snapshot = self.recount_meter().await?;
-        let mut connection = self.manager.clone();
-        let ledger = self.ledger_keys();
-        let note_prefix = self.note_key("");
+        let note_prefix = self.key("note", "");
         let keys = self.scan_keys(&format!("{note_prefix}*")).await?;
         for page in keys.chunks(200) {
             let mut measure = redis::pipe();
             for key in page {
                 measure.cmd("HSTRLEN").arg(key).arg("envelope");
             }
-            let lengths: Vec<u64> = self.timed(measure.query_async(&mut connection)).await?;
-            let mut note_keys = Vec::with_capacity(page.len());
-            let mut sizes = Vec::with_capacity(page.len() * 2);
+            let lengths: Vec<u64> = self.query_all(&measure).await?;
+            let mut adopt = self.call(&ADOPT);
             // A length of zero is a note deleted since the scan.
             for (key, length) in page.iter().zip(lengths).filter(|(_, length)| *length > 0) {
-                note_keys.push(key.as_str());
-                sizes.push(key[note_prefix.len()..].to_string());
-                sizes.push(stored_footprint(length).to_string());
+                adopt
+                    .key(key)
+                    .arg(&key[note_prefix.len()..])
+                    .arg(stored_footprint(length));
             }
-            if note_keys.is_empty() {
-                continue;
-            }
-            let reply = self
-                .timed(
-                    ADOPT
-                        .key(note_keys)
-                        .key(&ledger)
-                        .arg(sizes)
-                        .invoke_async(&mut connection),
-                )
-                .await?;
-            snapshot = MeterSnapshot::from_reply(reply);
+            snapshot = self.measure(&adopt).await?;
         }
         Ok(snapshot)
+    }
+
+    async fn measure(&self, call: &ScriptInvocation<'_>) -> Result<MeterSnapshot, StoreError> {
+        let (bytes, notes): (i64, u64) = self.run(call).await?;
+        Ok(MeterSnapshot {
+            bytes: bytes.max(0) as u64,
+            notes,
+        })
     }
 
     /// Valkey's `maxmemory` (0 when unlimited), or None when it cannot be
     /// read, as on managed services that disable `CONFIG`.
     pub async fn max_memory(&self) -> Option<u64> {
-        let mut connection = self.manager.clone();
-        let reply: Vec<String> = self
-            .timed(
-                redis::cmd("CONFIG")
-                    .arg("GET")
-                    .arg("maxmemory")
-                    .query_async(&mut connection),
-            )
-            .await
-            .ok()?;
+        let get = redis::cmd("CONFIG").arg("GET").arg("maxmemory").clone();
+        let reply: Vec<String> = self.query(&get).await.ok()?;
         reply.get(1)?.parse().ok()
     }
 
-    /// Operator revocation: deletes a note (and its short code) without a
-    /// delete token. Returns true when the note existed.
-    pub async fn revoke(&self, id: &str) -> Result<bool, StoreError> {
-        let mut connection = self.manager.clone();
-        let removed: i64 = self
-            .timed(
-                REVOKE
-                    .key(self.note_key(id))
-                    .key(&self.ledger_keys())
-                    .arg(&self.prefix)
-                    .arg(id)
-                    .invoke_async(&mut connection),
-            )
-            .await?;
-        Ok(removed == 1)
+    async fn seconds(&self) -> Result<u64, StoreError> {
+        let (seconds, _): (u64, u64) = self.query(&redis::cmd("TIME")).await?;
+        Ok(seconds)
     }
 
-    /// Reads recent per-minute operation counters (newest first), for
-    /// `nyanbin-admin stats`. Counter values only; no client identifiers.
-    pub async fn recent_counters(
+    /// What each counter reached over the last `minutes`. Counter values
+    /// only; no client identifiers.
+    pub async fn counter_totals(
         &self,
-        operation: &str,
-        minutes: u64,
-    ) -> Result<Vec<(u64, u64)>, StoreError> {
-        let mut connection = self.manager.clone();
-        let now: (u64, u64) = self
-            .timed(redis::cmd("TIME").query_async(&mut connection))
-            .await?;
-        let current_minute = now.0 / 60;
-        let mut output = Vec::with_capacity(minutes as usize);
-        for offset in 0..minutes {
-            let minute = current_minute.saturating_sub(offset);
-            let key = format!("{}ctr:{operation}:{minute}", self.prefix);
-            let value: Option<u64> = self
-                .timed(redis::cmd("GET").arg(&key).query_async(&mut connection))
-                .await?;
-            output.push((minute, value.unwrap_or(0)));
-        }
-        Ok(output)
-    }
-
-    /// Top rate-limited pseudonymous buckets for the current and previous
-    /// hour: the operator-facing view for `nyanbin-admin block`.
-    pub async fn top_rejected_buckets(
-        &self,
-        operation: &str,
-        limit: usize,
-    ) -> Result<Vec<(String, u64)>, StoreError> {
-        let mut connection = self.manager.clone();
-        let now: (u64, u64) = self
-            .timed(redis::cmd("TIME").query_async(&mut connection))
-            .await?;
-        let hour = now.0 / 3600;
-        let mut merged: Vec<(String, u64)> = Vec::new();
-        for h in [hour, hour.saturating_sub(1)] {
-            let key = format!("{}rej:{operation}:{h}", self.prefix);
-            let entries: Vec<(String, u64)> = self
-                .timed(
-                    redis::cmd("ZREVRANGE")
-                        .arg(&key)
-                        .arg(0)
-                        .arg(limit.saturating_sub(1))
-                        .arg("WITHSCORES")
-                        .query_async(&mut connection),
-                )
-                .await?;
-            for (bucket, count) in entries {
-                match merged.iter_mut().find(|(b, _)| *b == bucket) {
-                    Some((_, total)) => *total += count,
-                    None => merged.push((bucket, count)),
-                }
+        names: &[&str],
+        minutes: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        let minute = self.seconds().await? / 60;
+        let mut read = redis::cmd("MGET");
+        for name in names {
+            for age in 0..minutes as u64 {
+                read.arg(self.key("ctr", &format!("{name}:{}", minute.saturating_sub(age))));
             }
         }
-        merged.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-        merged.truncate(limit);
-        Ok(merged)
+        let values: Vec<Option<u64>> = self.query(&read).await?;
+        let total = |counts: &[Option<u64>]| counts.iter().flatten().sum();
+        Ok(values.chunks(minutes).map(total).collect())
+    }
+
+    /// The clients each operation refused most this hour and the last: the
+    /// operator-facing view for `nyanbin-admin block`.
+    pub async fn top_rejected_buckets(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(Operation, Vec<(String, u64)>)>, StoreError> {
+        let hour = self.seconds().await? / 3600;
+        let mut read = redis::pipe();
+        for operation in Operation::ALL {
+            for hour in [hour, hour.saturating_sub(1)] {
+                read.cmd("ZREVRANGE")
+                    .arg(self.key("rej", &format!("{}:{hour}", operation.name())))
+                    .arg(0)
+                    .arg(limit.saturating_sub(1))
+                    .arg("WITHSCORES");
+            }
+        }
+        let hours: Vec<Vec<(String, u64)>> = self.query_all(&read).await?;
+        let merged = hours.chunks(2).map(|hours| {
+            let mut buckets: Vec<(String, u64)> = Vec::new();
+            for (bucket, count) in hours.iter().flatten() {
+                match buckets.iter_mut().find(|(known, _)| known == bucket) {
+                    Some((_, total)) => *total += count,
+                    None => buckets.push((bucket.clone(), *count)),
+                }
+            }
+            buckets.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            buckets.truncate(limit);
+            buckets
+        });
+        Ok(Operation::ALL.into_iter().zip(merged).collect())
     }
 
     async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, StoreError> {
-        let mut connection = self.manager.clone();
         let mut cursor: u64 = 0;
         let mut output = Vec::new();
         loop {
-            let (next, keys): (u64, Vec<String>) = self
-                .timed(
-                    redis::cmd("SCAN")
-                        .arg(cursor)
-                        .arg("MATCH")
-                        .arg(pattern)
-                        .arg("COUNT")
-                        .arg(200)
-                        .query_async(&mut connection),
-                )
-                .await?;
+            let mut scan = redis::cmd("SCAN");
+            scan.arg(cursor).arg("MATCH").arg(pattern);
+            let (next, keys): (u64, Vec<String>) = self.query(scan.arg("COUNT").arg(1000)).await?;
             output.extend(keys);
             cursor = next;
             if cursor == 0 {
@@ -1089,83 +923,17 @@ impl Store {
     }
 }
 
-fn switch_on(value: &Option<String>) -> bool {
-    value.as_deref() == Some("1")
-}
-
-fn optional_u32(value: &str) -> Result<Option<u32>, StoreError> {
-    if value.is_empty() {
-        Ok(None)
-    } else {
-        value.parse().map(Some).map_err(|_| StoreError)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn parses_optional_read_counts() {
-        assert_eq!(optional_u32("").unwrap(), None);
-        assert_eq!(optional_u32("3").unwrap(), Some(3));
-        assert!(optional_u32("-1").is_err());
+        assert_eq!(read_count("").unwrap(), None);
+        assert_eq!(read_count("3").unwrap(), Some(3));
+        assert!(read_count("-1").is_err());
     }
-    #[test]
-    fn short_create_script_gates_on_password_protection() {
-        let gate = SHORT_CREATE_SCRIPT
-            .find("if v[3] ~= '1' then return {'unprotected'} end")
-            .unwrap();
-        let set = SHORT_CREATE_SCRIPT
-            .find("redis.call('SET', KEYS[2]")
-            .unwrap();
-        assert!(gate < set);
-    }
-    #[test]
-    fn short_resolve_script_self_heals_dead_notes() {
-        assert!(SHORT_RESOLVE_SCRIPT.contains("redis.call('DEL', KEYS[1])"));
-        assert!(SHORT_RESOLVE_SCRIPT.contains("return {'ok', id}"));
-    }
-    #[test]
-    fn short_resolve_tripwire_arms_on_miss_surge_only() {
-        assert!(SHORT_RESOLVE_SCRIPT.contains("misses >= 30 and misses > 4 * hits"));
-        assert!(SHORT_RESOLVE_SCRIPT.contains("'EX', 600"));
-        // An operator's hold has no expiry and is never replaced.
-        let guard = SHORT_RESOLVE_SCRIPT
-            .find("redis.call('TTL', switch) ~= -1")
-            .unwrap();
-        assert!(guard < SHORT_RESOLVE_SCRIPT.find("'EX', 600").unwrap());
-        // Counters carry only the minute stamp, never an identifier.
-        assert!(SHORT_RESOLVE_SCRIPT.contains("bump('short_resolve_miss')"));
-        assert!(SHORT_RESOLVE_SCRIPT.contains("ctr:short_resolve_hit"));
-        assert!(SHORT_RESOLVE_SCRIPT.contains(".. minute"));
-    }
-    #[test]
-    fn rate_limit_script_returns_ttl_and_supports_switches() {
-        assert!(RATE_LIMIT_SCRIPT.contains("return {0, ttl}"));
-        assert!(RATE_LIMIT_SCRIPT.contains("return {1, 0}"));
-        assert!(RATE_LIMIT_SCRIPT.contains("return {-2, 0}"));
-        // Blocked buckets are refused before any counter increments.
-        let block = RATE_LIMIT_SCRIPT.find("KEYS[3]").unwrap();
-        let incr = RATE_LIMIT_SCRIPT
-            .find("redis.call('INCR', KEYS[1])")
-            .unwrap();
-        assert!(block < incr);
-        // The tripwire cuts the per-client cap along with the global one.
-        assert!(
-            RATE_LIMIT_SCRIPT
-                .contains("address_limit, global_limit = tonumber(ARGV[8]), tonumber(ARGV[6])")
-        );
-    }
-    #[test]
-    fn commit_script_releases_expired_notes_before_measuring() {
-        let reap = COMMIT_SCRIPT
-            .find("if not reap(now_ms) then break end")
-            .unwrap();
-        let budget = COMMIT_SCRIPT.find("meter + stored > budget").unwrap();
-        assert!(reap < budget);
-        assert!(COMMIT_SCRIPT.contains("hold(ARGV[14], ARGV[1], stored)"));
-        assert!(COMMIT_SCRIPT.contains("used + size > quota"));
-    }
+
     #[test]
     fn stored_footprint_covers_measured_valkey_memory() {
         // MEMORY USAGE of real note hashes on Valkey 8.1 (jemalloc 5.3), by
@@ -1185,6 +953,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn allocation_size_follows_jemalloc_size_classes() {
         assert_eq!(allocation_size(1), 16);
@@ -1195,19 +964,5 @@ mod tests {
         assert_eq!(allocation_size(1_025), 1_280);
         assert_eq!(allocation_size(1 << 20), 1 << 20);
         assert_eq!(allocation_size((1 << 20) + 1), (1 << 20) + (1 << 18));
-    }
-    #[test]
-    fn switch_values_require_exact_flag() {
-        assert!(switch_on(&Some("1".into())));
-        assert!(!switch_on(&Some("0".into())));
-        assert!(!switch_on(&Some("yes".into())));
-        assert!(!switch_on(&None));
-    }
-    #[test]
-    fn switch_names_match_documented_surface() {
-        assert!(SWITCH_NAMES.contains(&"writes_off"));
-        assert!(SWITCH_NAMES.contains(&"short_off"));
-        assert!(SWITCH_NAMES.contains(&"writes_small_only"));
-        assert!(SWITCH_NAMES.contains(&"resolve_hardened"));
     }
 }

@@ -36,8 +36,13 @@ function textFor(gap: number): number {
   return Math.min(40 * 1024, Math.max(64, Math.floor((gap - 1024) * 0.6) - 200))
 }
 
+const PREFIX = 'nyanbin:pressure'
 const committed: Array<Pick<ApiReservation, 'id' | 'deleteToken'>> = []
 let occupiedBytes = 0
+
+// Number(…) also turns the shell's trailing newline into nothing.
+const valkeyNumber = async (...args: string[]) => Number(await valkeyCli(...args))
+const resolveShort = (code: string) => fetch(`${PRESSURE_SERVER}/api/short/${code}`)
 
 async function expectErrorBody(response: Response, status: number, code: string): Promise<void> {
   expect(response.status).toBe(status)
@@ -64,7 +69,8 @@ test.beforeAll(async () => {
 // Deleting the committed notes decrements the storage meter, so local re-runs start from
 // a drained budget instead of a poisoned one. Switch keys are likewise removed.
 test.afterAll(async () => {
-  await valkeyCli('DEL', 'nyanbin:pressure:switch:writes_off', 'nyanbin:pressure:switch:short_off')
+  const switches = ['writes_off', 'writes_small_only', 'short_off', 'resolve_hardened']
+  await valkeyCli('DEL', ...switches.map((name) => `${PREFIX}:switch:${name}`))
   for (const note of committed) {
     await fetch(`${PRESSURE_SERVER}/api/notes/${note.id}`, {
       method: 'DELETE',
@@ -251,4 +257,64 @@ test('short_off switch disables short create and resolve and recovers when clear
   const resolved = await fetch(`${PRESSURE_SERVER}/api/short/${code}`)
   expect(resolved.status).toBe(200)
   await expect(resolved.json()).resolves.toEqual({ id: reservation.id })
+})
+
+test('a short code whose note is gone from the store stops resolving and frees its number', async () => {
+  // What is left when Valkey evicts a note, or an operator deletes its key by hand.
+  const code = '000001'
+  await valkeyCli('SET', `${PREFIX}:short:${code}`, 'n'.repeat(32), 'EX', '60')
+  await expectErrorBody(await resolveShort(code), 404, 'note_not_found')
+  expect(await valkeyNumber('EXISTS', `${PREFIX}:short:${code}`)).toBe(0)
+})
+
+test('a surge of unknown short codes arms the tripwire, but never replaces an operator hold', async () => {
+  const tripwire = `${PREFIX}:switch:resolve_hardened`
+  const surge = async () => {
+    // Thirty misses within one minute arm it; twice as many also do so across a minute's end.
+    for (let batch = 0; batch < 6; batch += 1) {
+      const statuses = await Promise.all(
+        Array.from({ length: 10 }, async (_, digit) => (await resolveShort(`99999${digit}`)).status),
+      )
+      expect(new Set(statuses)).toEqual(new Set([404]))
+    }
+  }
+  await valkeyCli('DEL', tripwire)
+  await surge()
+  const automatic = await valkeyNumber('TTL', tripwire)
+  expect(automatic).toBeGreaterThan(590)
+  expect(automatic).toBeLessThanOrEqual(600)
+
+  // Set without an expiry, as `nyanbin-admin switch resolve_hardened on` does.
+  await valkeyCli('SET', tripwire, '1')
+  await surge()
+  expect(await valkeyNumber('TTL', tripwire)).toBe(-1)
+})
+
+test('a blocked client is refused for as long as the block lasts, and counted for the operator', async () => {
+  // The bucket is a keyed hash of the address, so take it from the counters this test's requests made.
+  const counters = await valkeyCli('KEYS', `${PREFIX}:rate:short_resolve:address:*`)
+  const bucket = counters.trim().split(/\s+/)[0]?.split(':').at(-1) ?? ''
+  expect(bucket).toMatch(/^[0-9a-f]{32}$/)
+  const reserve = () =>
+    fetch(`${PRESSURE_SERVER}/api/notes/reserve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expiresIn: 3600 }),
+    })
+  await valkeyCli('SET', `${PREFIX}:block:${bucket}`, '1', 'EX', '300')
+  try {
+    const refused = await reserve()
+    const retryAfter = Number(refused.headers.get('retry-after'))
+    expect(retryAfter).toBeGreaterThan(290)
+    expect(retryAfter).toBeLessThanOrEqual(300)
+    await expectErrorBody(refused, 429, 'rate_limited')
+    const hour = Math.floor(Date.now() / 3_600_000)
+    const rejected = await Promise.all(
+      [hour, hour - 1].map((at) => valkeyNumber('ZSCORE', `${PREFIX}:rej:reserve:${at}`, bucket)),
+    )
+    expect(Math.max(...rejected)).toBeGreaterThanOrEqual(1)
+  } finally {
+    await valkeyCli('DEL', `${PREFIX}:block:${bucket}`)
+  }
+  expect((await reserve()).status).toBe(201)
 })

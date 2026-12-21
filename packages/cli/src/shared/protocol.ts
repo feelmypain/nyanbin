@@ -54,6 +54,14 @@ export class NyanbinError extends Error {
     this.status = options?.status
     this.retryAfter = options?.retryAfter
   }
+
+  /**
+   * True when the request may have taken effect all the same: its answer got lost, could not be
+   * read, or was a failure from somewhere behind the address.
+   */
+  get uncertain(): boolean {
+    return this.code === 'NETWORK_ERROR' || this.code === 'INVALID_RESPONSE' || this.status === 408 || (this.status ?? 0) >= 500
+  }
 }
 
 export type Lifecycle = {
@@ -247,7 +255,7 @@ export function validateDeleteTokenHash(hash: unknown): asserts hash is string {
   }
 }
 
-const PORTABLE_FILENAME_BYTES = 255
+export const PORTABLE_FILENAME_BYTES = 255
 const WINDOWS_DEVICE_BASENAME = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\.|$)/i
 const TERMINAL_OR_BIDI_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u
 const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/

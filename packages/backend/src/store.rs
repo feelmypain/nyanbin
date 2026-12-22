@@ -8,9 +8,10 @@
 //!   or the expiry that Valkey enforces on the key itself.
 
 mod connection;
+mod script;
 
 use axum::http::StatusCode;
-use redis::{Cmd, FromRedisValue, Pipeline, Script, ScriptInvocation, aio::ConnectionManager};
+use redis::{Cmd, FromRedisValue, Pipeline, aio::ConnectionManager};
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -26,6 +27,7 @@ use crate::{
     rate_limit::{Admission, Operation, Upload},
 };
 use connection::Connection;
+use script::{Call, Script};
 
 /// Starts every script. `ARGV[1]` is always the key prefix.
 const COMMON_LUA: &str = r#"
@@ -153,13 +155,16 @@ end
 "#;
 
 /// A script made of `COMMON_LUA`, the shared parts it names, and its own text.
-/// `Script::new` hashes its source on every call, so each is built once.
+/// `Script::new` hashes its source, so each is built only once.
 macro_rules! script {
     ($name:ident [$($part:ident),*] $own:literal) => {
         static $name: LazyLock<Script> =
-            LazyLock::new(|| Script::new(&[COMMON_LUA, $($part,)* $own].concat()));
+            LazyLock::new(|| Script::new([COMMON_LUA, $($part,)* $own].concat()));
     };
 }
+
+// Every operation is a script, so this shows whether Valkey is of any use.
+script! { PING [] "return 'PONG'" }
 
 // KEYS: 1 reservation, 2 note
 // ARGV: 2 seconds the note lives, 3 max_reads, 4 delete hash, 5 seconds the
@@ -534,9 +539,18 @@ impl Store {
             prefix: config.redis_prefix.clone(),
             timeout: config.redis_timeout,
         };
-        let answer = store.ping().await;
-        answer.map_err(|_| "could not connect to Valkey".to_string())?;
+        store.check().await?;
         Ok(store)
+    }
+
+    /// Finds out at the start what would otherwise fail every request.
+    async fn check(&self) -> Result<(), &'static str> {
+        let answer: Result<String, StoreError> = self.query(&redis::cmd("PING")).await;
+        answer.map_err(|_| "could not connect to Valkey")?;
+        self.ping().await.map_err(|_| {
+            "Valkey could not run a Lua script. Some packages keep Lua apart, such as valkey-lua \
+             on Alpine Linux, and an ACL can forbid scripts"
+        })
     }
 
     fn key(&self, kind: &str, name: &str) -> String {
@@ -557,30 +571,28 @@ impl Store {
         self.connection.ask(self.timeout, send).await
     }
 
-    fn call(&self, script: &'static Script) -> ScriptInvocation<'static> {
-        script.arg(&self.prefix)
+    fn call(&self, script: &'static Script) -> Call {
+        let mut call = Call::new(script);
+        call.arg(&self.prefix);
+        call
     }
 
-    async fn run<T: FromRedisValue>(&self, call: &ScriptInvocation<'_>) -> Result<T, StoreError> {
-        let send = |mut manager| async move { call.invoke_async(&mut manager).await };
+    async fn run<T: FromRedisValue>(&self, call: &Call) -> Result<T, StoreError> {
+        let send = |mut manager| async move { call.invoke(&mut manager).await };
         self.connection.ask(self.timeout, send).await
     }
 
     /// Runs a script that starts with `IN_TIME_LUA`. It has one timeout to
     /// start and this waits for two, so the answer of a script that started
     /// in time still arrives.
-    async fn run_in_time(
-        &self,
-        call: &mut ScriptInvocation<'_>,
-        clock: StoreClock,
-    ) -> Result<Reply, StoreError> {
+    async fn run_in_time(&self, call: &mut Call, clock: StoreClock) -> Result<Reply, StoreError> {
         let call = &*call.arg(clock.now() + self.timeout.as_millis() as u64);
-        let send = |mut manager| async move { call.invoke_async(&mut manager).await };
+        let send = |mut manager| async move { call.invoke(&mut manager).await };
         self.connection.ask(self.timeout * 2, send).await
     }
 
     pub async fn ping(&self) -> Result<(), StoreError> {
-        let answer: String = self.query(&redis::cmd("PING")).await?;
+        let answer: String = self.run(&self.call(&PING)).await?;
         (answer == "PONG").then_some(()).ok_or(StoreError)
     }
 
@@ -772,10 +784,8 @@ impl Store {
         // second time: it does no harm when both were run.
         let call = &call;
         let send = |mut manager: ConnectionManager| async move {
-            match call.invoke_async(&mut manager).await {
-                Err(error) if error.is_connection_dropped() => {
-                    call.invoke_async(&mut manager).await
-                }
+            match call.invoke(&mut manager).await {
+                Err(error) if error.is_connection_dropped() => call.invoke(&mut manager).await,
                 answer => answer,
             }
         };
@@ -1011,6 +1021,54 @@ fn largest(counts: Vec<(String, u64)>, limit: usize) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    /// Stands in for a Valkey that knows no script yet, and answers `EVAL` with
+    /// `eval`. Any other way to send a script gets no answer.
+    async fn stand_in(listener: TcpListener, eval: &str) -> std::io::Result<()> {
+        let (requests, mut answers) = listener.accept().await?.0.into_split();
+        let mut lines = BufReader::new(requests).lines();
+        // Each part of a command is a line of its own.
+        while let Some(line) = lines.next_line().await? {
+            let answer = match line.as_str() {
+                "PING" => "+PONG\r\n",
+                "CLIENT" => "+OK\r\n",
+                "EVALSHA" => "-NOSCRIPT No matching script.\r\n",
+                "EVAL" => eval,
+                _ => continue,
+            };
+            answers.write_all(answer.as_bytes()).await?;
+        }
+        Ok(())
+    }
+
+    async fn store_that_answers(eval: &'static str) -> Store {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}/", listener.local_addr().unwrap());
+        tokio::spawn(stand_in(listener, eval));
+        let timeout = Duration::from_secs(5);
+        Store {
+            connection: Connection::new(&url, timeout).unwrap(),
+            prefix: "test:".to_string(),
+            timeout,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_script_that_valkey_does_not_know_is_sent_whole() {
+        let store = store_that_answers("+PONG\r\n").await;
+        assert_eq!(store.check().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_valkey_that_runs_no_scripts_is_named_at_the_start_and_not_ready() {
+        let store = store_that_answers("-ERR Could not find scripting engine 'lua'\r\n").await;
+        assert!(store.check().await.unwrap_err().contains("Lua"));
+        assert_eq!(store.ping().await, Err(StoreError));
+    }
 
     #[test]
     fn parses_optional_read_counts() {

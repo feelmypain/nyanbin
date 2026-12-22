@@ -56,7 +56,10 @@ test('create prints the link on stderr when stdout cannot be written', async (t)
   assert.match(result.stderr, new RegExp(`^Delete token: ${deleteToken}$`, 'm'))
 })
 
-test('create says when the note expires and how often it can be revealed', async (t) => {
+// Makes standard error look like a terminal to the CLI, although it is a pipe.
+const onTerminal = { nodeArgs: ['--import', 'data:text/javascript,process.stderr.isTTY = true'] }
+
+test('create tells people when the note expires and how often it can be revealed', async (t) => {
   for (const [option, sent, answered, told] of [
     [[], 1, 1, 'once'],
     [['--max-reads', '7'], 7, 7, '7 times'],
@@ -64,12 +67,20 @@ test('create says when the note expires and how often it can be revealed', async
     [['--max-reads', 'unlimited'], 0, undefined, 'any number of times'],
   ]) {
     const server = await noteServer(t, { [RESERVE]: { id, deleteToken, lifecycle: { expiresAt: lifecycle.expiresAt, maxReads: answered } } })
-    const result = await runCli(['create', 'text', 'nya', '--server', server.origin, ...option])
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin, ...option], onTerminal)
     assert.equal(result.code, 0, result.stderr)
     assert.equal(server.body(RESERVE).maxReads, sent)
     assert.match(result.stdout, TWO_LINES)
-    assert.match(result.stderr, new RegExp(`^The note expires on .*${new Date(lifecycle.expiresAt).getFullYear()}.* and can be revealed ${told}\\.$`, 'm'))
+    assert.match(result.stderr, new RegExp(`^The note expires on .*${new Date(lifecycle.expiresAt).getFullYear()}.* and can be revealed ${told}\\.\n$`))
   }
+})
+
+test('a script gets the two lines of a new note and nothing on standard error', async (t) => {
+  const server = await noteServer(t)
+  const result = await runCli(['create', 'text', 'nya', '--server', server.origin])
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, TWO_LINES)
+  assert.equal(result.stderr, '')
 })
 
 test('create text - takes the text from standard input exactly as it arrives', async (t) => {
@@ -102,27 +113,23 @@ test('a password with a line break inside works, with a warning about the web ap
   assert.equal((await openCreated(server, result, 'first\nsecond')).text, 'nya')
 })
 
-test('a file that cannot be attached is named with the rule it breaks', async (t) => {
-  const server = await noteServer(t)
-  const directory = await temporaryDirectory(t)
-  await writeFile(join(directory, '.env'), 'nya')
-  const result = await runCli(['create', 'file', '.env', '--server', server.origin], { cwd: directory })
-  assert.equal(result.code, 1)
-  assert.match(result.stderr, /^the file name "\.env" is not portable: it starts or ends with a dot or a space\. Rename the file to attach it\.$/m)
-})
-
-test('files with the same name are numbered', async (t) => {
+test('a file whose name is taken or not portable is attached under one that works', async (t) => {
   const server = await noteServer(t)
   const directory = await temporaryDirectory(t)
   for (const folder of ['one', 'two']) {
     await mkdir(join(directory, folder))
     await writeFile(join(directory, folder, 'report.txt'), folder)
   }
-  const result = await runCli(['create', 'file', 'one/report.txt', 'two/report.txt', '--server', server.origin], { cwd: directory })
+  await writeFile(join(directory, '.env'), 'three')
+  const result = await runCli(['create', 'file', 'one/report.txt', 'two/report.txt', '.env', '--server', server.origin], { cwd: directory })
   assert.equal(result.code, 0, result.stderr)
-  assert.match(result.stderr, /two.report\.txt is attached as report-2\.txt/)
+  assert.match(result.stderr, /two.report\.txt is attached as report-2\.txt, because another file is named report\.txt\.$/m)
+  assert.match(result.stderr, /\.env is attached as _env, because its own name is not portable\.$/m)
   const { files } = await openCreated(server, result)
-  assert.deepEqual(files.map(({ name, data }) => [name, Buffer.from(data, 'base64url').toString()]), [['report.txt', 'one'], ['report-2.txt', 'two']])
+  assert.deepEqual(
+    files.map(({ name, data }) => [name, Buffer.from(data, 'base64url').toString()]),
+    [['report.txt', 'one'], ['report-2.txt', 'two'], ['_env', 'three']]
+  )
 })
 
 test('a note over the limit is refused before a file is read or an id reserved', async (t) => {
@@ -136,18 +143,35 @@ test('a note over the limit is refused before a file is read or an id reserved',
   assert.deepEqual(server.seen.map(({ route }) => route), ['GET /api/status'])
 })
 
-test('a text that starts with a dash gets advice, and is not repeated', async () => {
-  for (const text of ['-----BEGIN PRIVATE KEY-----\nhunter2\n', '- hunter2\n- hunter3', '-release hunter2', '-pin hunter2', "--it's hunter2'\nhunter3"]) {
-    const result = await runCli(['create', 'text', text])
-    assert.equal(result.code, 1, text)
-    assert.match(result.stderr, /needs -- before it/, text)
-    assert.doesNotMatch(result.stderr, /hunter/, text)
+test('no error repeats a note text or a link that is in the wrong place', async () => {
+  const dash = /needs -- before it/
+  const command = /comes first/
+  const key = '-----BEGIN PRIVATE KEY-----\nhunter2\n'
+  for (const [advice, ...args] of [
+    ...[key, '- hunter2\n- hunter3', '-release hunter2', '-rhunter2', '-pin hunter2', "--it's hunter2'\nhunter3"].map((text) => [dash, 'create', 'text', text]),
+    ...[[], ['create'], ['send'], ['create', 'file'], ['open']].map((before) => [dash, ...before, key]),
+    [dash, 'create', 'text', 'nya', `--format=${key}`],
+    [command, 'hunter2'],
+    [command, 'create', 'hunter2 and more'],
+    [command, 'https://nyan.example/note/0123456789abcdefghijklmnopqrstuv#hunter2'],
+  ]) {
+    const result = await runCli(args)
+    assert.equal(result.code, 1, args.join(' '))
+    assert.match(result.stderr, advice, args.join(' '))
+    assert.doesNotMatch(result.stderr, /hunter/, args.join(' '))
   }
-  // An ordinary mistake keeps its ordinary message.
-  for (const expires of ['1y', '-1']) {
-    assert.match((await runCli(['create', 'text', 'nya', '--expires', expires])).stderr, new RegExp(`^error: option .* argument '${expires}' is invalid\\..*\\n$`))
+})
+
+test('an ordinary mistake on the command line is named', async () => {
+  for (const [told, ...args] of [
+    [/^error: option .* argument '1y' is invalid\..*\n$/, 'create', 'text', 'nya', '--expires', '1y'],
+    [/^error: option .* argument '-1' is invalid\..*\n$/, 'create', 'text', 'nya', '--expires', '-1'],
+    [/^error: unknown option '--ttl'\n$/, 'create', 'text', 'nya', '--ttl', '1h'],
+    [/^error: unknown option '--expire'\n\(Did you mean --expires\?\)\n$/, 'create', 'text', '--expire', '1h', 'nya'],
+    [/^error: unknown command 'opne'\n\(Did you mean open\?\)\n$/, 'opne', 'https://nyan.example/note/x#hunter2'],
+  ]) {
+    assert.match((await runCli(args)).stderr, told)
   }
-  assert.match((await runCli(['create', 'text', '--expire', '1h', 'nya'])).stderr, /Did you mean --expires\?/)
 })
 
 test('no command drops extra arguments', async (t) => {

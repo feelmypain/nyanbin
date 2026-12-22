@@ -1,14 +1,14 @@
-import type { APIClient, ReserveRequest } from './api.js'
+import type { APIClient, CreateRequest, ReserveRequest } from './api.js'
 import {
   AES_GCM_TAG_BYTES,
   ENVELOPE_HEADER_BYTES,
   NyanbinError,
-  PORTABLE_FILENAME_BYTES,
   PROTOCOL_VERSION,
   buildNoteUrl,
   encryptPayload,
   generateSecret,
   hashDeleteToken,
+  markFilename,
   validatePayload,
   type Lifecycle,
   type PrivateFile,
@@ -30,22 +30,6 @@ export function sealedBytes(format: PrivatePayload['format'], textBytes: number,
   const commas = Math.max(0, fileBytes.length - 1)
   const manifest = jsonBytes({ kind: 'text', format, text: '', files: [] })
   return ENVELOPE_HEADER_BYTES + AES_GCM_TAG_BYTES + manifest + textBytes + fileBytes.reduce((total, bytes) => total + bytes, commas)
-}
-
-/**
- * `name` with `mark` before its extension: `image.png` and `-2` give `image-2.png`. A leading dot
- * starts the stem, not an extension. The stem gives up characters where the mark would push the
- * name past the protocol's limit, and an extension too long to leave it any is cut as part of it.
- */
-export function markFilename(name: string, mark: string): string {
-  const room = (end: string) => PORTABLE_FILENAME_BYTES - encoder.encode(end).length
-  const dot = name.lastIndexOf('.')
-  // A character takes up to four bytes.
-  const extension = dot > 0 && room(mark + name.slice(dot)) >= 4 ? name.slice(dot) : ''
-  const end = mark + extension
-  const stem = Array.from(name.slice(0, name.length - extension.length))
-  while (encoder.encode(stem.join('')).length > room(end)) stem.pop()
-  return stem.join('') + end
 }
 
 /** `name`, or the first numbered form of it that is not `taken`: `image.png` becomes `image-2.png`. */
@@ -79,6 +63,49 @@ export class UnconfirmedNoteError extends NyanbinError {
     cause: NyanbinError,
   ) {
     super(cause.code, `${cause.message}. The note may have been stored all the same`, { cause, status: cause.status })
+    this.name = 'UnconfirmedNoteError'
+  }
+}
+
+/** Asks what became of an upload. Nobody else knows its id, so a note found under it is this one. */
+async function lookUp(id: string, api: APIClient): Promise<'stored' | 'missing' | 'unknown'> {
+  try {
+    await api.info(id)
+    return 'stored'
+  } catch (error) {
+    return error instanceof NyanbinError && error.code === 'note_not_found' ? 'missing' : 'unknown'
+  }
+}
+
+// Failures on the way to the server or back. Any other code is the server's own answer.
+const UNANSWERED = new Set(['NETWORK_ERROR', 'API_ERROR', 'INVALID_RESPONSE'])
+
+/** Uploads the note. Any error but an `UnconfirmedNoteError` means that it is not stored, and will not be. */
+async function store(note: SealedNote, request: CreateRequest, api: APIClient): Promise<void> {
+  try {
+    await api.commit(note.id, request)
+  } catch (cause) {
+    // The answer can get lost after the note was stored, and a browser that then repeats the
+    // request on its own is told the reservation is gone.
+    if (!(cause instanceof NyanbinError) || !(cause.uncertain || cause.status === 409)) throw cause
+    const outcome = await lookUp(note.id, api)
+    if (outcome === 'stored') return
+    if (outcome === 'missing' && !UNANSWERED.has(cause.code)) throw cause
+    // Something in between may still hold the upload, and pass it on later.
+    if (outcome === 'missing' && (await storeAgain(note.id, request, api))) return
+    throw new UnconfirmedNoteError(note, cause)
+  }
+}
+
+/** Settles what becomes of an unanswered upload with a second one, because the server stores a note only once. Returns whether it is stored now. */
+async function storeAgain(id: string, request: CreateRequest, api: APIClient): Promise<boolean> {
+  try {
+    await api.commit(id, request)
+    return true
+  } catch (cause) {
+    // Without the reservation, the first upload cannot be stored any more either.
+    if (cause instanceof NyanbinError && cause.code === 'reservation_not_found') throw cause
+    return (await lookUp(id, api)) === 'stored'
   }
 }
 
@@ -94,24 +121,7 @@ export async function sealNote(payload: PrivatePayload, options: SealOptions, ap
   const envelope = await encryptPayload(payload, { id, lifecycle, secret, password })
   const note = { id, url: buildNoteUrl(api.server || globalThis.location.origin, id, secret), deleteToken, lifecycle, passwordProtected }
   onStage?.('uploading')
-  try {
-    await api.commit(id, {
-      protocol: PROTOCOL_VERSION,
-      envelope,
-      lifecycle,
-      deleteTokenHash: await hashDeleteToken(deleteToken),
-      ...(passwordProtected ? { passwordProtected } : {}),
-    })
-  } catch (cause) {
-    // The answer can get lost after the note was stored, and a browser that then repeats the
-    // request on its own is told the reservation is gone. Nobody else knows this id, so a
-    // note found under it is this one.
-    if (!(cause instanceof NyanbinError) || !(cause.uncertain || cause.status === 409)) throw cause
-    try {
-      await api.info(id)
-    } catch (error) {
-      throw error instanceof NyanbinError && error.code === 'note_not_found' ? cause : new UnconfirmedNoteError(note, cause)
-    }
-  }
+  const deleteTokenHash = await hashDeleteToken(deleteToken)
+  await store(note, { protocol: PROTOCOL_VERSION, envelope, lifecycle, deleteTokenHash, ...(passwordProtected ? { passwordProtected } : {}) }, api)
   return note
 }

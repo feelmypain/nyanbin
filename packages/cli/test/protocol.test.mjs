@@ -13,6 +13,7 @@ import {
   parseEnvelope,
   parseEnvelopeHeader,
   parseNoteReference,
+  portableFilename,
   validateBase64Url,
   validatePayload,
   validatePortableFilename,
@@ -345,6 +346,33 @@ test('a file name that is not portable is named with the rule it breaks', () => 
   ]) assert.throws(() => validatePortableFilename(name), { code: 'INVALID_PAYLOAD', message })
   // A stranger's note may hold a name without end.
   assert.throws(() => validatePortableFilename('x'.repeat(1_000_000)), (error) => error.message.length < 400)
+})
+
+test('a name is changed only as far as it takes to be portable', () => {
+  for (const [name, portable] of [
+    ['report (final).txt', 'report (final).txt'],
+    ['猫.txt', '猫.txt'],
+    ['.env', '_env'],
+    ['..', '__'],
+    ['notes.', 'notes_'],
+    ['', '_'],
+    ['12:30/draft\\a.txt', '12_30_draft_a.txt'],
+    ['a\u202eb\n', 'a_b_'],
+    ['aux.tex', '_aux.tex'],
+    [`${'é'.repeat(200)}.txt`, `${'é'.repeat(125)}.txt`],
+  ]) assert.equal(portableFilename(name), portable)
+})
+
+test('every name can be made portable', () => {
+  // Joined at random, these reach every rule, and the cases where mending one fault makes another.
+  const parts = ['.', ' ', '/', ':', '\\', '\n', '\u202e', '猫', '🐈', 'a', 'CON', 'com1', 'nul', '.txt', `.${'x'.repeat(250)}`, ' '.repeat(260), 'é'.repeat(120), '\ud800']
+  let seed = 1
+  const random = (limit) => (seed = (seed * 48_271) % 2_147_483_647) % limit
+  for (let round = 0; round < 20_000; round += 1) {
+    const name = Array.from({ length: random(6) }, () => parts[random(parts.length)]).join('')
+    assert.doesNotThrow(() => validatePortableFilename(portableFilename(name)), JSON.stringify(name))
+  }
+  assert.equal(portableFilename('x'.repeat(1_000_000)), 'x'.repeat(255))
 })
 
 test('Windows line endings stay, but a lone carriage return is escaped', () => {

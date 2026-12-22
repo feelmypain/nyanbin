@@ -24,8 +24,9 @@ const payload = { kind: 'text', format: 'plain', text: 'nya "quoted"\n✓', file
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 const refusal = (status, code) => json({ code, message: code }, status)
 
-// A server that stores the note or not, and answers the upload as told.
+// A server that stores the note or not, and answers the upload as told. Of several answers, each is for one upload.
 function server({ commit, info = refusal(404, 'note_not_found') }) {
+  const answers = [commit].flat()
   const seen = { commits: 0, infos: 0 }
   const api = createAPI({
     server: 'https://notes.example',
@@ -34,11 +35,11 @@ function server({ commit, info = refusal(404, 'note_not_found') }) {
       if (init.method === 'PUT') {
         seen.commits += 1
         seen.body = JSON.parse(init.body)
-        return commit()
+        return answers[seen.commits - 1]()
       }
       seen.infos += 1
       if (info instanceof Error) throw info
-      return info
+      return info.clone()
     },
   })
   return { api, seen }
@@ -87,9 +88,29 @@ test('a note the server stored is not lost with its answer', async () => {
   }
 })
 
-test('a note the server did not store fails with the first error', async () => {
-  const { api } = server({ commit: () => refusal(409, 'reservation_mismatch') })
-  await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), { code: 'reservation_mismatch', status: 409 })
+test('a note the server did not store fails with its first answer', async () => {
+  for (const [status, code] of [[409, 'reservation_mismatch'], [500, 'internal_error'], [503, 'writes_disabled'], [507, 'storage_pressure']]) {
+    const { api, seen } = server({ commit: () => refusal(status, code) })
+    await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), { code, status })
+    assert.equal(seen.commits, 1, code)
+  }
+})
+
+test('an upload that got no answer and left no note is tried once more', async () => {
+  for (const first of [lost, () => new Response('Bad gateway', { status: 502 })]) {
+    const { api, seen } = server({ commit: [first, () => json({ id }, 201)] })
+    assert.equal((await sealNote(payload, { expiresIn: 60 }, api)).id, id)
+    assert.equal(seen.commits, 2)
+  }
+})
+
+test('only the end of the reservation proves that a lost upload is not stored later', async () => {
+  const gone = server({ commit: [lost, () => refusal(404, 'reservation_not_found')] })
+  await assert.rejects(sealNote(payload, { expiresIn: 60 }, gone.api), { name: 'NyanbinError', code: 'reservation_not_found' })
+  for (const second of [lost, () => refusal(429, 'rate_limited'), () => refusal(507, 'storage_pressure')]) {
+    const { api } = server({ commit: [lost, second] })
+    await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), { name: 'UnconfirmedNoteError', code: 'NETWORK_ERROR' })
+  }
 })
 
 test('a plain refusal is final and asks nothing more', async () => {
@@ -102,6 +123,7 @@ test('when nobody can say whether it was stored, the error carries the note', as
   const { api } = server({ commit: lost, info: new TypeError('fetch failed') })
   await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), (error) => {
     assert.ok(error instanceof UnconfirmedNoteError)
+    assert.equal(error.name, 'UnconfirmedNoteError')
     assert.equal(error.code, 'NETWORK_ERROR')
     assert.match(error.note.url, new RegExp(`^https://notes\\.example/note/${id}#[\\w-]{43}$`))
     assert.equal(error.note.deleteToken, deleteToken)

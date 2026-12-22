@@ -259,21 +259,52 @@ export function escapeTerminal(value: string): string {
 
 export const PORTABLE_FILENAME_BYTES = 255
 const WINDOWS_DEVICE_BASENAME = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\.|$)/i
-const FILENAME_FAULTS: ReadonlyArray<[reason: string, applies: (name: string) => boolean]> = [
-  ['it is empty', (name) => name === ''],
-  [`it is longer than ${PORTABLE_FILENAME_BYTES} bytes`, (name) => encoder.encode(name).length > PORTABLE_FILENAME_BYTES],
-  ['it contains a control or text direction character', (name) => escapeTerminalLine(name) !== name],
-  ['it contains a slash, a backslash or a colon', (name) => /[\\/:]/.test(name)],
-  ['it starts or ends with a dot or a space', (name) => /^[ .]|[ .]$/.test(name)],
-  ['Windows reserves it for a device', (name) => WINDOWS_DEVICE_BASENAME.test(name)],
+/** What makes a name unusable somewhere, and the change that ends it. */
+const FILENAME_FAULTS: ReadonlyArray<{ reason: string; applies: (name: string) => boolean; mend: (name: string) => string }> = [
+  { reason: 'it is empty', applies: (name) => name === '', mend: () => '_' },
+  {
+    reason: 'it contains a control or text direction character',
+    applies: (name) => escapeTerminalLine(name) !== name,
+    mend: (name) => name.replace(TERMINAL_OR_BIDI_CONTROL, '_'),
+  },
+  { reason: 'it contains a slash, a backslash or a colon', applies: (name) => /[\\/:]/.test(name), mend: (name) => name.replace(/[\\/:]/g, '_') },
+  {
+    reason: `it is longer than ${PORTABLE_FILENAME_BYTES} bytes`,
+    applies: (name) => encoder.encode(name).length > PORTABLE_FILENAME_BYTES,
+    mend: (name) => markFilename(name, ''),
+  },
+  { reason: 'it starts or ends with a dot or a space', applies: (name) => /^[ .]|[ .]$/.test(name), mend: (name) => name.replace(/^[ .]|[ .]$/g, '_') },
+  { reason: 'Windows reserves it for a device', applies: (name) => WINDOWS_DEVICE_BASENAME.test(name), mend: (name) => `_${name}` },
 ]
 const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 export function validatePortableFilename(name: unknown): asserts name is string {
   if (typeof name !== 'string') fail('INVALID_PAYLOAD', 'private file name is not a string')
-  const fault = FILENAME_FAULTS.find(([, applies]) => applies(name))
+  const fault = FILENAME_FAULTS.find(({ applies }) => applies(name))
   // The name may come from a stranger's note, so the message shows it cut and escaped.
-  if (fault) fail('INVALID_PAYLOAD', `the file name "${escapeTerminalLine(name.slice(0, PORTABLE_FILENAME_BYTES))}" is not portable: ${fault[0]}`)
+  if (fault) fail('INVALID_PAYLOAD', `the file name "${escapeTerminalLine(name.slice(0, PORTABLE_FILENAME_BYTES))}" is not portable: ${fault.reason}`)
+}
+
+/** `name`, changed as little as it takes to be portable: `.env` becomes `_env`. */
+export function portableFilename(name: string): string {
+  const fault = FILENAME_FAULTS.find(({ applies }) => applies(name))
+  return fault ? portableFilename(fault.mend(name)) : name
+}
+
+/**
+ * `name` with `mark` before its extension: `image.png` and `-2` give `image-2.png`. A leading dot
+ * starts the stem, not an extension. The stem gives up characters where the mark would push the
+ * name past the protocol's limit, and an extension too long to leave it any is cut as part of it.
+ */
+export function markFilename(name: string, mark: string): string {
+  const room = (end: string) => PORTABLE_FILENAME_BYTES - encoder.encode(end).length
+  const dot = name.lastIndexOf('.')
+  // A character takes up to four bytes.
+  const extension = dot > 0 && room(mark + name.slice(dot)) >= 4 ? name.slice(dot) : ''
+  const end = mark + extension
+  const stem = Array.from(name.slice(0, name.length - extension.length)).slice(0, room(end))
+  while (encoder.encode(stem.join('')).length > room(end)) stem.pop()
+  return stem.join('') + end
 }
 
 export function validateMimeType(type: unknown): asserts type is string {

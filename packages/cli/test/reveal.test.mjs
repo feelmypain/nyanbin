@@ -69,12 +69,33 @@ test('Ctrl-C during the reveal says that the read may have been used', async (t)
   assert.deepEqual([result.code, result.stderr], [1, 'the request was interrupted. The read may have been used.\n'])
 })
 
-test('a reader that stops early does not stop the files from being saved', async (t) => {
-  const server = await noteServer(t, note('nya\n'.repeat(500_000), [file('cat.txt', 'meow')]))
-  const directory = await temporaryDirectory(t)
-  const result = await runCli(['open', server.link, '--all'], { cwd: directory, onStart: ({ stdout }) => stdout.once('data', () => stdout.destroy()) })
-  assert.deepEqual([result.code, result.stderr], [0, 'Saved: cat.txt\n'])
-  assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
+test('a reader that stops early, or ends the command, does not stop the files from being saved', async (t) => {
+  for (const [stop, code] of [[({ stdout }) => stdout.destroy(), 0], [(child) => child.kill('SIGKILL'), null]]) {
+    for (const text of ['nya', 'nya\n'.repeat(500_000)]) {
+      const server = await noteServer(t, note(text, [file('cat.txt', 'meow')]))
+      const directory = await temporaryDirectory(t)
+      const result = await runCli(['open', server.link], { cwd: directory, onStart: (child) => child.stdout.once('data', () => stop(child)) })
+      assert.equal(result.code, code)
+      assert.match(result.stderr, /^Saved: cat\.txt$/m)
+      assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
+    }
+  }
+})
+
+test('in a terminal the text comes before the files, and anywhere else after them', async (t) => {
+  for (const [nodeArgs, told] of [
+    [['--import', 'data:text/javascript,process.stdout.isTTY = true'], 'nya\nSaved: cat.txt\n'],
+    [[], 'Saved: cat.txt\nnya\n'],
+  ]) {
+    const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+    const directory = await temporaryDirectory(t)
+    // One file for both streams shows their order.
+    const screen = await open(join(directory, 'screen'), 'a')
+    const result = await runCli(['open', server.link, '--all'], { cwd: directory, nodeArgs, stdio: ['pipe', screen.fd, screen.fd] })
+    await screen.close()
+    assert.equal(result.code, 0)
+    assert.equal(await readFile(join(directory, 'screen'), 'utf8'), told)
+  }
 })
 
 test('text that stdout cannot take goes to stderr, and the files are still saved', async (t) => {

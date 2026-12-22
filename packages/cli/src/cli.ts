@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs'
 
-import { Argument, Command, Option, program } from '@commander-js/extra-typings'
+import { Argument, Option, program } from '@commander-js/extra-typings'
 import prettyBytes from 'pretty-bytes'
 
 import { deleteNoteByLink } from './actions/delete.js'
@@ -30,6 +30,8 @@ const raw = new Option('--raw', 'write decrypted note text verbatim (unsafe on u
 const all = new Option('-a, --all', 'save every file without asking (always the case without a terminal)').default(false)
 const deleteToken = new Option('-t, --delete-token <token>', 'creator delete token').makeOptionMandatory()
 const link = new Argument('<url>', 'Nyanbin note link or short link')
+/** Ctrl-C, and what `kill` and `timeout` send. */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
 
 if (Number(process.versions.node.split('.')[0]) < 22) {
   console.error('Nyanbin requires Node.js 22 or newer')
@@ -72,7 +74,7 @@ async function createNote(text: string, files: string[], options: CreateOptions)
   // Once the note is on its way, Ctrl-C ends only the request: the server may have stored it, and its link is known only here.
   const interrupt = new AbortController()
   const stop = () => interrupt.abort()
-  const onStage = (stage: SealStage) => { if (stage === 'uploading') process.once('SIGINT', stop) }
+  const onStage = (stage: SealStage) => { if (stage === 'uploading') for (const signal of STOP_SIGNALS) process.once(signal, stop) }
 
   const api = createAPI({ server: options.server, signal: interrupt.signal })
   const password = await readPassword(options)
@@ -84,19 +86,39 @@ async function createNote(text: string, files: string[], options: CreateOptions)
   try {
     const note = await upload(text, { ...lifecycle, password, format: options.format, files, maxEnvelopeBytes: status.limits.maxEnvelopeBytes, onStage }, api)
     await printNote(note)
-    console.error(describeLifecycle(note.lifecycle))
+    // Only for people: Windows PowerShell can end a script at the first line on a redirected standard error.
+    if (process.stderr.isTTY) console.error(describeLifecycle(note.lifecycle))
   } catch (error) {
     if (error instanceof UnconfirmedNoteError) await printNote(error.note)
     throw error
   } finally {
-    process.off('SIGINT', stop)
+    for (const signal of STOP_SIGNALS) process.off(signal, stop)
   }
+}
+
+/**
+ * An argument in the wrong place can be the text of a note, even a private key, or a link with its
+ * secret, and errors end up in logs. So an error repeats one only if it looks like what it was taken
+ * for. An unknown name with a suggestion behind it does: it resembles an option or a command.
+ */
+function discreet(message: string): string {
+  if (/^error: unknown command '[^]*'\n$/.test(message)) {
+    return "error: unknown command\nThe command comes first: nyanbin create text 'text', or nyanbin open 'link'\n"
+  }
+  // Commander takes `-pin 1234` for the option -p and its value, but it can be the text of a note as well.
+  const dashed = process.argv.slice(2).some((argument) => /^-[a-z][^]/i.test(argument))
+  const brief = message.replace(/^(error: (unknown option|option '[^']*' argument)) '([^]*)'(?=\n$| is invalid\.)/, (whole, before: string, kind: string, typed: string) => {
+    const ordinary = kind === 'unknown option' ? /^(?:-[a-z]|--[a-z-]+)$/i : /^\S{1,20}$/
+    return !dashed && ordinary.test(typed) ? whole : before
+  })
+  if (!dashed && brief === message) return message
+  return `${brief}A note text that starts with a dash needs -- before it: nyanbin create text -- '-text'\n`
 }
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
-// Commands made with command() take this over, so it has to come before them.
-program.allowExcessArguments(false)
+// Commands made with command() take these two over, so they have to come before them.
+program.allowExcessArguments(false).configureOutput({ outputError: (message, write) => write(discreet(message)) })
 program.name('nyanbin').description('Create and open end-to-end encrypted Nyanbin notes').version(version)
 
 program
@@ -119,11 +141,9 @@ program
 
 const create = program.command('create').alias('send').description('create an encrypted note')
 
-// Made apart from its parent, because commands made with command() all share one configureOutput().
-const createText = new Command('text')
+create
+  .command('text')
   .description('create a text note, optionally with files')
-  .allowExcessArguments(false)
-  .configureOutput({ outputError: (message, write) => write(withoutNoteText(message)) })
   .addArgument(new Argument('<text>', 'note text, or - to read it from standard input'))
   .addOption(server)
   .addOption(expires)
@@ -136,17 +156,6 @@ const createText = new Command('text')
     if (text === '-' && options.passwordStdin) throw new Error('the note text and the password cannot both come from standard input')
     await createNote(text === '-' ? await getStdinText() : text, options.file, options)
   })
-create.addCommand(createText)
-
-// A text that starts with a dash is taken for options, and the error would
-// repeat it. The text may be a private key, and errors end up in logs.
-function withoutNoteText(message: string): string {
-  const optionOf = (argument?: string) => createText.options.find(({ short, long }) => argument === short || argument === long)
-  const unknown = process.argv.find((argument, index, all) => /^-[^]/.test(argument) && !optionOf(argument.split('=')[0]) && !optionOf(all[index - 1])?.required)
-  if (unknown === undefined || unknown === '--') return message
-  const rest = message.replace(/(unknown option|' argument) '[^]*'(?=\n| is invalid)/, '$1')
-  return `${rest}A note text that starts with a dash needs -- before it: nyanbin create text -- '-text'\n`
-}
 
 create
   .command('file')

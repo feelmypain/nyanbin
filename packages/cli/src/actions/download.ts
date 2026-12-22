@@ -5,13 +5,13 @@ import { basename, join, resolve } from 'node:path'
 import prettyBytes from 'pretty-bytes'
 
 import type { NoteInfo } from '../shared/api.js'
-import { markFilename } from '../shared/note.js'
 import {
   NyanbinError,
   decodeBase64Url,
   decryptPayload,
   escapeTerminal,
   escapeTerminalLine,
+  markFilename,
   validatePayload,
   type PrivateFile,
   type PrivatePayload,
@@ -231,11 +231,15 @@ export async function download(input: URL | string, options: DownloadOptions = {
     throw explained(error, 'Revealing the note consumed a read.')
   })
 
-  // Only note text goes to stdout; every status line goes to stderr. The files
-  // do not wait for the text, which a pager takes only as fast as its reader scrolls.
-  const writing = payload.text === '' ? undefined : writeNoteText(payload.text, options.raw ?? false)
-  writing?.catch(() => {})
-  await saveFiles(payload, options.all ?? false)
-  await writing
+  // Only note text goes to stdout; every status line goes to stderr.
+  const writeText = async () => { if (payload.text !== '') await writeNoteText(payload.text, options.raw ?? false) }
+  const save = async () => { await saveFiles(payload, options.all ?? false) }
+  // In a terminal the text comes first, before the question about the files. Whatever else reads it
+  // can keep it waiting, as a pager does, or end this process once it has read enough, as
+  // Select-Object does in Windows PowerShell. By then the files have to be saved.
+  const failures: unknown[] = []
+  for (const step of process.stdout.isTTY ? [writeText, save] : [save, writeText]) await step().catch((error: unknown) => failures.push(error))
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(errorMessage).join('; '))
+  if (failures.length === 1) throw failures[0]
   return payload
 }

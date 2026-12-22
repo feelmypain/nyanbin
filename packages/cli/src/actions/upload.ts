@@ -5,8 +5,8 @@ import { basename, extname } from 'node:path'
 import prettyBytes from 'pretty-bytes'
 import type { APIClient } from '../shared/api.js'
 import { freeFilename, sealNote, sealedBytes, sealedFileBytes, sealedTextBytes, type SealOptions, type SealedNote } from '../shared/note.js'
-import { encodeBase64Url, escapeTerminalLine, validatePortableFilename, type PrivateFile, type PrivatePayload, type TextFormat } from '../shared/protocol.js'
-import { O_NOFOLLOW, explained } from '../utils/utils.js'
+import { encodeBase64Url, escapeTerminalLine, portableFilename, type PrivateFile, type PrivatePayload, type TextFormat } from '../shared/protocol.js'
+import { O_NOFOLLOW } from '../utils/utils.js'
 
 export { sealNote as uploadPayload }
 export type UploadResult = SealedNote
@@ -38,13 +38,12 @@ async function findAttachments(paths: readonly string[]): Promise<Attachment[]> 
     if (entry.isSymbolicLink()) throw Object.assign(new Error(`${path} is a symbolic link`), { code: 'ELOOP' })
     if (!entry.isFile()) throw new Error(`${path} is not a regular file`)
     const ownName = basename(path)
-    try {
-      validatePortableFilename(ownName)
-    } catch (error) {
-      throw explained(error, 'Rename the file to attach it.')
+    const portableName = portableFilename(ownName)
+    const name = freeFilename(portableName, names)
+    if (name !== ownName) {
+      const reason = name === portableName ? 'its own name is not portable' : `another file is named ${portableName}`
+      console.error(`${escapeTerminalLine(path)} is attached as ${name}, because ${reason}.`)
     }
-    const name = freeFilename(ownName, names)
-    if (name !== ownName) console.error(`Another file is named ${ownName} already, so ${escapeTerminalLine(path)} is attached as ${name}.`)
     names.add(name)
     attachments.push({ path, entry, name, type: mime.getType(extname(ownName)) ?? 'application/octet-stream', size: Number(entry.size) })
   }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
+import fs, { lstat, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { execFileSync } from 'node:child_process'
@@ -7,7 +8,6 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import {
-  decodeBase64Url,
   encodeBase64Url,
   getStdin,
   localFileName,
@@ -84,24 +84,28 @@ test('a FIFO is refused, not waited for', { skip: process.platform === 'win32' &
   await assert.rejects(readPrivateFiles([path]), /is not a regular file/)
 })
 
-test('upload reads and validates through one no-follow descriptor', async (t) => {
+test('a file that takes the place of an attachment after its check is not uploaded', async (t) => {
   const directory = await temporaryDirectory(t)
-  const source = join(directory, 'source.txt'), moved = join(directory, 'moved.txt'), secret = join(directory, 'secret.txt')
-  await writeFile(source, Buffer.alloc(2_000_000, 0x41))
+  const source = join(directory, 'source.txt'), secret = join(directory, 'secret.txt')
+  await writeFile(source, 'nya')
   await writeFile(secret, 'must not upload')
-  if (!(await symlinkOrSkip(t, secret, join(directory, 'probe.txt')))) return
-  const reading = readPrivateFiles([source])
-  await rename(source, moved)
-  await symlink(secret, source)
-  let files
-  // Without O_NOFOLLOW (Windows), a swap between the check and the open shows up as a different file.
-  try { files = await reading } catch (error) { assert.ok(['ELOOP', 'ENOENT'].includes(error.code) || /changed while it was being opened/.test(error.message), error) }
-  if (files) {
-    const contents = decodeBase64Url(files[0].data)
-    assert.equal(Buffer.from(contents).includes(Buffer.from('must not upload')), false)
-    assert.equal(contents.every((byte) => byte === 0x41), true)
-  }
-  await assert.rejects(readPrivateFiles([source]), (error) => error.code === 'ELOOP')
+  // Links are what matters. Windows, where not every account can create one, has no way to refuse only those.
+  const [replace, refusal] = process.platform === 'win32' ? [rename, { message: /changed while it was being opened/ }] : [symlink, { code: 'ELOOP' }]
+  const { lstat: check } = fs
+  const swap = t.mock.method(fs, 'lstat', async (path, options) => {
+    const entry = await check(path, options)
+    await rm(path)
+    await replace(secret, path)
+    return entry
+  })
+  syncBuiltinESMExports()
+  t.after(() => { swap.mock.restore(); syncBuiltinESMExports() })
+  await assert.rejects(readPrivateFiles([source]), refusal)
+})
+
+test('an attachment that is a symbolic link is refused', async (t) => {
+  const path = join(await temporaryDirectory(t), 'link.txt')
+  if (await symlinkOrSkip(t, process.execPath, path)) await assert.rejects(readPrivateFiles([path]), { code: 'ELOOP' })
 })
 
 test('downloads never overwrite existing files or follow output symlinks', async (t) => {

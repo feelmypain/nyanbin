@@ -5,7 +5,7 @@ import test from 'node:test'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
 import { parseDuration } from '../dist/utils/parsers.js'
-import { INFO, deleteToken, id, interrupted, lifecycle, lost, runCli, sendSignal, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { INFO, INTERRUPTED, deleteToken, id, lifecycle, lost, runCli, sendSignal, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 const RESERVE = 'POST /api/notes/reserve'
 const COMMIT = `PUT /api/notes/${id}`
@@ -28,15 +28,22 @@ test('create prints the link and fails when nobody can say whether the note was 
   assert.match(result.stderr, /^could not reach the Nyanbin server .*\. The note may have been stored all the same$/m)
 })
 
+// A closed terminal ends the upload only if the link was to be shown there, where nobody can read it any more.
 test('nothing ends create before the link is out, once the note is on its way', async (t) => {
   const uncertain = 'the request was interrupted. The note may have been stored all the same\n'
-  for (const [signal, code, told] of [['SIGHUP', 0, ''], ['SIGINT', interrupted(1), uncertain], ['SIGTERM', 1, uncertain]]) {
+  for (const [signal, streams, code, told] of [
+    ['SIGHUP', [], 0, ''],
+    ['SIGHUP', ['stdout'], 1, uncertain],
+    ['SIGINT', [], INTERRUPTED, uncertain],
+    ['SIGTERM', [], 1, uncertain],
+  ]) {
     let child
     const commit = (response) => sendSignal(child, signal).then(() => response.end(JSON.stringify({ id })))
     const server = await noteServer(t, { [COMMIT]: commit })
-    const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...withSignals, onStart: (started) => { child = started } })
-    assert.equal(result.stderr, told, signal)
-    assert.ok([code, signal].includes(result.code), `${signal}: ${result.code}`)
+    const { nodeArgs = [], ...options } = withSignals
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...options, nodeArgs: [...nodeArgs, ...terminal(...streams)], onStart: (started) => { child = started } })
+    assert.equal(result.stderr, told, `${signal} ${streams}`)
+    assert.ok([code, signal].includes(result.code), `${signal} ${streams}: ${result.code}`)
     assert.equal((await openCreated(server, result)).text, 'nya')
   }
 })

@@ -17,7 +17,7 @@ import {
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { END_SIGNALS } from '../utils/signals.js'
+import { END_SIGNALS, interruptForeground } from '../utils/signals.js'
 import { O_NOFOLLOW, errorMessage, explained, findNote, isFile, writeAll, type Output } from '../utils/utils.js'
 
 export type DownloadOptions = {
@@ -113,6 +113,8 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
   process.stdin.once('pause', leave)
   // Not once(): the question brings a listener of its own, which ends the process if it is the only one left.
   for (const signal of END_SIGNALS) process.on(signal, leave)
+  const pressed = (_: unknown, key: { ctrl?: boolean; name?: string }) => { if (key.ctrl && key.name === 'c') interruptForeground() }
+  process.stdin.on('keypress', pressed)
   // Readline sets the terminal back at the end. One that was closed refuses that, and readline turns the
   // refusal into an error that ends the process.
   const { setRawMode } = process.stdin
@@ -145,6 +147,7 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
     return files
   } finally {
     process.stdin.off('pause', leave)
+    process.stdin.off('keypress', pressed)
     process.stdin.setRawMode = setRawMode
     for (const signal of END_SIGNALS) process.off(signal, leave)
   }

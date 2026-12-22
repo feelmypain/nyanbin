@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +9,7 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { buildNoteUrl, buildShortUrl, saveFiles } from '../dist/index.js'
-import { REVEAL, deleteToken, file, id, interrupted, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileSaving, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { INTERRUPTED, REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileLoading, signalWhileSaving, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 // Lets the first attempts to write a file fail halfway, as on a full disk.
 async function fillDisk(t, failures) {
@@ -54,7 +55,7 @@ test('a lost or damaged answer to the reveal says that the read may have been us
 
 test('Ctrl-C or kill during the reveal says that the read may have been used, and a closed terminal does not stop it', async (t) => {
   const uncertain = 'the request was interrupted. The read may have been used.\n'
-  for (const [signal, code, text, told] of [['SIGHUP', 0, 'nya\n', ''], ['SIGINT', interrupted(1), '', uncertain], ['SIGTERM', 1, '', uncertain]]) {
+  for (const [signal, code, text, told] of [['SIGHUP', 0, 'nya\n', ''], ['SIGINT', INTERRUPTED, '', uncertain], ['SIGTERM', 1, '', uncertain]]) {
     let child
     const answer = await noteServer(t, note('nya'))
     const { envelope } = await fetch(`${answer.origin}/api/notes/${id}/reveal`, { method: 'POST' }).then((response) => response.json())
@@ -67,7 +68,7 @@ test('Ctrl-C or kill during the reveal says that the read may have been used, an
 })
 
 test('nothing ends open between the reveal and the last file', async (t) => {
-  for (const [signal, code] of [['SIGHUP', 0], ['SIGINT', interrupted(0)], ['SIGTERM', 0]]) {
+  for (const [signal, code] of [['SIGHUP', 0], ['SIGINT', INTERRUPTED], ['SIGTERM', 0]]) {
     for (const stdout of ['pipe', 'file']) {
       const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
       const directory = await temporaryDirectory(t)
@@ -81,18 +82,44 @@ test('nothing ends open between the reveal and the last file', async (t) => {
   }
 })
 
-test('closing the terminal at the question saves every file', { skip: process.platform !== 'linux' && 'needs a terminal that a test can close' }, async (t) => {
-  const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
-  const directory = await temporaryDirectory(t)
-  // `script` opens a terminal for the command, and takes it along when it is killed.
-  const screen = spawn('script', ['-qc', `'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt`, '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'] })
-  let shown = ''
-  for await (const chunk of screen.stdout) if ((shown += chunk).includes('Which files should be saved?')) break
-  screen.kill('SIGKILL')
-  const path = join(directory, 'cat.txt')
-  for (let tries = 0; tries < 200 && !(existsSync(path) && (await readFile(path, 'utf8')) === 'meow'); tries += 1) await sleep(50)
-  assert.equal(await readFile(path, 'utf8'), 'meow')
-  assert.equal(await readFile(join(directory, 'note.txt'), 'utf8'), 'nya\n')
+test('Ctrl-C at the question and closing the terminal save every file and end the script', { skip: process.platform !== 'linux' && 'needs a real terminal' }, async (t) => {
+  for (const leave of [(screen) => screen.stdin.write('\u0003'), (screen) => screen.kill('SIGKILL')]) {
+    const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+    const directory = await temporaryDirectory(t)
+    // `script` opens a terminal for the command, and takes it along when it is killed.
+    const line = `'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt; echo > next`
+    const screen = spawn('script', ['-qc', line, '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'] })
+    const closed = once(screen, 'close')
+    let shown = ''
+    screen.stdout.on('data', (chunk) => {
+      const asked = shown.includes('Which files should be saved?')
+      shown += chunk
+      if (!asked && shown.includes('Which files should be saved?')) leave(screen)
+    })
+    await closed
+    const path = join(directory, 'cat.txt')
+    for (let tries = 0; tries < 200 && !(existsSync(path) && (await readFile(path, 'utf8')) === 'meow'); tries += 1) await sleep(50)
+    assert.equal(await readFile(path, 'utf8'), 'meow', shown)
+    assert.equal(await readFile(join(directory, 'note.txt'), 'utf8'), 'nya\n')
+    assert.equal(existsSync(join(directory, 'next')), false)
+  }
+})
+
+test('no way out of the question costs a file, and after Ctrl-C the status says so', { timeout: 60_000 }, async (t) => {
+  const asked = terminal('stdin', 'stdout', 'stderr')
+  for (const [name, code, options] of [
+    ['Ctrl-C', INTERRUPTED, { nodeArgs: asked, input: '\u0003' }],
+    ['Ctrl-D', 0, { nodeArgs: asked, input: '\u0004' }],
+    ['a terminal that is gone by then', 0, { nodeArgs: asked, onStart: ({ stderr }) => stderr.destroy() }],
+    // Asked after a signal has come, the question would never let go of the terminal.
+    ['kill just before it', 0, { input: null, nodeArgs: [...asked, ...signalWhileLoading('@inquirer/checkbox', 'SIGTERM')], onStart: (child) => setTimeout(() => child.kill('SIGKILL'), 10_000).unref() }],
+  ]) {
+    const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+    const directory = await temporaryDirectory(t)
+    const result = await runCli(['open', server.link], { cwd: directory, ...options })
+    assert.deepEqual([result.code, result.stdout], [code, 'nya\n'], `${name}: ${result.stderr}`)
+    assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow', name)
+  }
 })
 
 test('a reader that stops early, or ends the command, does not stop the files from being saved', async (t) => {

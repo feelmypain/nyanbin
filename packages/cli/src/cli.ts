@@ -72,7 +72,7 @@ type CreateOptions = {
 async function createNote(text: string, files: string[], options: CreateOptions): Promise<void> {
   // Once the note is on its way, the server may have stored it, and its link is known only here.
   const interrupt = new AbortController()
-  const onStage = (stage: SealStage) => { if (stage === 'uploading') finishRegardless(interrupt) }
+  const onStage = (stage: SealStage) => { if (stage === 'uploading') finishRegardless(interrupt, process.stdout.isTTY) }
 
   const api = createAPI({ server: options.server, signal: interrupt.signal })
   const password = await readPassword(options)

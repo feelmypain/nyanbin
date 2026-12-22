@@ -86,8 +86,8 @@ const preload = (code) => ['--import', `data:text/javascript,${encodeURIComponen
 const windows = process.platform === 'win32'
 const raise = windows ? '((signal) => process.emit(signal, signal) || process.kill(process.pid))' : '((signal) => process.kill(process.pid, signal))'
 
-/** How a command ends that was interrupted with Ctrl-C: by the same signal, or a loop in a shell would go on. */
-export const interrupted = (code) => (windows ? code : 'SIGINT')
+/** How a command ends that was interrupted with Ctrl-C: as Ctrl-C ends a program, or a loop in a shell would go on. */
+export const INTERRUPTED = windows ? 0xc000013a : 'SIGINT'
 
 /** Options for runCli that `sendSignal` needs. */
 export const withSignals = windows ? { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], nodeArgs: preload(`process.on('message', ${raise}); process.channel.unref()`) } : {}
@@ -120,6 +120,17 @@ export const signalWhileSaving = (signal) => preload(`
   }
 `)
 
+/** Lets the same happen while the CLI loads this package. */
+export const signalWhileLoading = (name, signal) => preload(`
+  import { registerHooks } from 'node:module'
+  registerHooks({
+    load(url, context, nextLoad) {
+      if (url.includes('${name}')) process.emit('${signal}', '${signal}')
+      return nextLoad(url, context)
+    },
+  })
+`)
+
 /** Makes these streams look like terminals to the CLI, although they are not. */
 export const terminal = (...streams) => preload(streams.map((name) => `process.${name}.isTTY = true`).join(';'))
 
@@ -144,13 +155,13 @@ export const recording = preload(`
 
 /**
  * Runs a program to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise.
- * `input` is text or bytes. `code` is its exit status, or the signal that ended it.
+ * `input` is text or bytes, or null to leave standard input open. `code` is its exit status, or the signal that ended it.
  */
 export async function run(program, args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], onStart } = {}) {
   const child = spawn(program, args, { cwd, stdio })
   const output = { stdout: [], stderr: [] }
   for (const name of ['stdout', 'stderr']) child[name]?.on('data', (chunk) => output[name].push(chunk))
-  child.stdin.end(input)
+  if (input !== null) child.stdin.end(input)
   onStart?.(child)
   const [code, signal] = await once(child, 'close')
   return { code: code ?? signal, stdout: Buffer.concat(output.stdout).toString(), stderr: Buffer.concat(output.stderr).toString() }

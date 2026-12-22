@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { SchemaDoc } from '$lib/server/api-docs'
 	import { brandName } from '$lib/status'
 	import type { PageProps } from './$types'
+	import type { SchemaDoc } from './+page.server'
 	let { data }: PageProps = $props()
 	const { apiInfo, errorCodes, operations } = $derived(data)
 </script>

@@ -66,32 +66,13 @@ for (const platform of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl
 
 // Git may check the file out with other line endings; the hash is that of the committed file.
 const favicon = readFileSync(join(root, 'packages/frontend/static/favicon.svg'), 'utf8').replaceAll('\r\n', '\n')
-const bundledAssets = [
-  {
-    name: 'Atkinson Hyperlegible font files',
-    packageName: '@fontsource/atkinson-hyperlegible',
-    license: 'OFL-1.1',
-    source: 'https://github.com/googlefonts/atkinson-hyperlegible',
-  },
-  {
-    name: 'M PLUS Rounded 1c font files',
-    packageName: '@fontsource/m-plus-rounded-1c',
-    license: 'OFL-1.1',
-    source: 'https://github.com/coz-m/MPLUS_FONTS',
-  },
-  {
-    name: 'Nyanbin favicon',
-    version: `sha256:${createHash('sha256').update(favicon).digest('hex')}`,
-    license: 'MIT',
-    source: 'packages/frontend/static/favicon.svg',
-  },
-]
-for (const asset of bundledAssets) {
-  const dependency = asset.packageName
-    ? rows.find((row) => row.ecosystem === 'pnpm' && row.name === asset.packageName)
-    : null
-  add(asset.name, asset.version || dependency?.version, asset.license, 'asset', asset.source)
-}
+const faviconHash = createHash('sha256').update(favicon).digest('hex')
+const versionOf = (dependency) => rows.find(({ ecosystem, name }) => ecosystem === 'pnpm' && name === dependency)?.version
+for (const [name, version, license, source] of [
+  ['Atkinson Hyperlegible font files', versionOf('@fontsource/atkinson-hyperlegible'), 'OFL-1.1', 'https://github.com/googlefonts/atkinson-hyperlegible'],
+  ['M PLUS Rounded 1c font files', versionOf('@fontsource/m-plus-rounded-1c'), 'OFL-1.1', 'https://github.com/coz-m/MPLUS_FONTS'],
+  ['Nyanbin favicon', `sha256:${faviconHash}`, 'MIT', 'packages/frontend/static/favicon.svg'],
+]) add(name, version, license, 'asset', source)
 
 rows.sort((a, b) =>
   a.ecosystem.localeCompare(b.ecosystem) ||
@@ -99,14 +80,9 @@ rows.sort((a, b) =>
   a.version.localeCompare(b.version) ||
   a.source.localeCompare(b.source)
 )
-const unique = rows.filter((row, index) => index === 0 ||
-  Object.keys(row).some((key) => row[key] !== rows[index - 1][key])
-)
-const csv = (value) => `"${String(value).replaceAll('"', '""')}"`
-const output = [
-  ['name', 'version', 'license', 'ecosystem', 'source'],
-  ...unique.map(({ name, version, license, ecosystem, source }) => [name, version, license, ecosystem, source]),
-].map((row) => row.map(csv).join(',')).join('\n') + '\n'
+const line = (values) => values.map((value) => `"${value.replaceAll('"', '""')}"`).join(',')
+// Most crates are found once for each platform.
+const unique = new Set(rows.map((row) => line(Object.values(row))))
 const destination = join(root, 'DEPENDENCY_LICENSES.csv')
-writeFileSync(destination, output)
-console.log(`Wrote ${unique.length} rows to ${relative(root, destination)}`)
+writeFileSync(destination, [line(Object.keys(rows[0])), ...unique, ''].join('\n'))
+console.log(`Wrote ${unique.size} rows to ${relative(root, destination)}`)

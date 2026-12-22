@@ -8,8 +8,8 @@
 	import SourceView from './SourceView.svelte'
 	interface Props { payload: PrivatePayload; last: boolean }
 	let { payload, last }: Props = $props()
-	/** Whether the last attempt to copy worked. */
-	let copied = $state<boolean>()
+	/** How the last attempt to copy the text went. */
+	let copying = $state<'idle' | 'copied' | 'failed'>('idle')
 	/** Which attachment is shown in the page. */
 	let previewed = $state<number>()
 
@@ -35,8 +35,8 @@
 			{#if payload.format === 'markdown'}<MarkdownView text={payload.text}/>
 			{:else if payload.format === 'source'}<SourceView text={payload.text}/>
 			{:else}<pre class="plain" dir="auto">{payload.text}</pre>{/if}
-			<Button type="button" onclick={async () => { copied = await copy(payload.text) }}>{copied ? $t('result.copied') : $t('show.copy_text')}</Button>
-			{#if copied === false}<p class="notice error copy-error" role="alert">{$t('show.copy_failed')}</p>{/if}
+			<Button type="button" onclick={async () => { copying = (await copy(payload.text)) ? 'copied' : 'failed' }}>{copying === 'copied' ? $t('result.copied') : $t('show.copy_text')}</Button>
+			{#if copying === 'failed'}<p class="notice error copy-error" role="alert">{$t('show.copy_failed')}</p>{/if}
 		</div>
 	{/if}
 	{#if payload.files.length}

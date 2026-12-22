@@ -141,25 +141,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rate_limited_always_carries_positive_retry_after() {
-        assert_eq!(ApiError::rate_limited(0).retry_after, Some(1));
-        assert_eq!(ApiError::rate_limited(42).retry_after, Some(42));
-        let response = ApiError::rate_limited(0).into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(
-            response
-                .headers()
-                .get(RETRY_AFTER)
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "1"
-        );
-    }
-
-    #[test]
-    fn plain_errors_do_not_emit_retry_after() {
-        let response = ApiError::not_found().into_response();
-        assert!(response.headers().get(RETRY_AFTER).is_none());
+    fn a_limit_alone_says_when_to_come_back_and_never_at_once() {
+        for (error, retry_after) in [
+            (ApiError::rate_limited(42), Some(HeaderValue::from(42))),
+            (ApiError::rate_limited(0), Some(HeaderValue::from(1))),
+            (ApiError::not_found(), None),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.headers().get(RETRY_AFTER), retry_after.as_ref());
+        }
     }
 }

@@ -401,11 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_empty_cidr_list() {
-        assert!(parse_cidrs("").unwrap().is_empty());
-    }
-
-    #[test]
     fn bucket_secret_is_required_and_must_not_be_short() {
         assert!(bucket_key("").is_err());
         assert!(bucket_key("   ").is_err());
@@ -415,12 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_proxy_cidr() {
+    fn proxy_networks_are_checked_and_mapped_ones_become_ipv4() {
+        assert_eq!(parse_cidrs(""), Ok(vec![]));
         assert!(parse_cidrs("127.0.0.1/33").is_err());
-    }
-
-    #[test]
-    fn mapped_proxy_networks_become_ipv4_networks() {
         for (written, meant) in [
             ("::ffff:127.0.0.0/104", "127.0.0.0/8"),
             ("::ffff:172.18.0.1/128", "172.18.0.1/32"),

@@ -258,80 +258,39 @@ mod tests {
         address.parse().unwrap()
     }
 
-    /// The client behind `peer`, given these `X-Forwarded-For` lines.
-    fn client(peer: &str, trusted: &str, forwarded: &[&[u8]]) -> IpAddr {
-        let mut headers = HeaderMap::new();
-        for line in forwarded {
-            headers.append("x-forwarded-for", line.to_vec().try_into().unwrap());
+    #[test]
+    #[rustfmt::skip]
+    fn a_request_counts_for_the_nearest_hop_that_is_no_trusted_proxy() {
+        let trusted = ["10.0.0.0/8", "172.16.0.0/12"].map(|network| network.parse().unwrap());
+        let cases: &[(&str, &[&[u8]], &str)] = &[
+            // Only a trusted peer can name the client.
+            ("192.0.2.4", &[b"198.51.100.9, 203.0.113.2"], "192.0.2.4"),
+            ("10.1.2.3", &[b"198.51.100.9, 203.0.113.2"], "203.0.113.2"),
+            ("10.1.2.3", &[], "10.1.2.3"),
+            // Junk left of the client cannot move it to another bucket.
+            ("10.1.2.3", &[b"198.51.100.9, invalid, 203.0.113.2"], "203.0.113.2"),
+            ("10.1.2.3", &[b"\xff\xfe, 203.0.113.2"], "203.0.113.2"),
+            ("10.1.2.3", &[b"unknown,203.0.113.2, 10.0.0.5"], "203.0.113.2"),
+            // Junk among the trusted hops leaves only the peer.
+            ("10.1.2.3", &[b"203.0.113.2, invalid, 10.0.0.5"], "10.1.2.3"),
+            // Ports, brackets, and empty elements.
+            ("10.1.2.3", &[b"203.0.113.2:51234"], "203.0.113.2"),
+            ("10.1.2.3", &[b"[2001:db8::7]:443, 10.0.0.5"], "2001:db8::7"),
+            ("10.1.2.3", &[b"[2001:db8::7], 10.0.0.5"], "2001:db8::7"),
+            ("10.1.2.3", &[b"[203.0.113.2], 10.0.0.5"], "10.1.2.3"),
+            ("10.1.2.3", &[b"203.0.113.2, ,"], "203.0.113.2"),
+            // A dual-stack listener reports the proxy as ::ffff:172.18.0.1.
+            ("::ffff:172.18.0.1", &[b"::ffff:203.0.113.2"], "203.0.113.2"),
+            ("::ffff:198.51.100.4", &[b"::ffff:203.0.113.2"], "198.51.100.4"),
+            // Repeated lines are one list: the client's own first, then what proxies added.
+            ("10.1.2.3", &[b"198.51.100.9", b"203.0.113.2"], "203.0.113.2"),
+            ("10.1.2.3", &[b"198.51.100.9", b"203.0.113.2", b"10.0.0.5"], "203.0.113.2"),
+        ];
+        for (peer, lines, expected) in cases {
+            let sent = lines.iter().map(|line| line.to_vec().try_into().unwrap());
+            let headers = sent.map(|line| ("x-forwarded-for".parse().unwrap(), line)).collect();
+            assert_eq!(client_ip(ip(peer), &headers, &trusted), ip(expected), "{peer} {lines:?}");
         }
-        client_ip(ip(peer), &headers, &[trusted.parse().unwrap()])
-    }
-
-    #[test]
-    fn only_a_trusted_peer_can_name_the_client() {
-        let forwarded: &[&[u8]] = &[b"198.51.100.9, 203.0.113.2"];
-        assert_eq!(
-            client("192.0.2.4", "10.0.0.0/8", forwarded),
-            ip("192.0.2.4")
-        );
-        assert_eq!(
-            client("10.1.2.3", "10.0.0.0/8", forwarded),
-            ip("203.0.113.2")
-        );
-    }
-
-    #[test]
-    fn junk_left_of_the_client_cannot_move_the_bucket() {
-        for sent in [
-            &b"198.51.100.9, invalid, 203.0.113.2"[..],
-            b"\xff\xfe, 203.0.113.2",
-            b"unknown,203.0.113.2, 10.0.0.5",
-        ] {
-            assert_eq!(client("10.1.2.3", "10.0.0.0/8", &[sent]), ip("203.0.113.2"));
-        }
-    }
-
-    #[test]
-    fn malformed_trusted_hop_falls_back_to_peer() {
-        let sent = b"203.0.113.2, invalid, 10.0.0.5";
-        assert_eq!(client("10.1.2.3", "10.0.0.0/8", &[sent]), ip("10.1.2.3"));
-    }
-
-    #[test]
-    fn forwarded_entries_may_carry_ports_and_empty_elements() {
-        for (sent, expected) in [
-            (&b"203.0.113.2:51234"[..], "203.0.113.2"),
-            (b"[2001:db8::7]:443, 10.0.0.5", "2001:db8::7"),
-            (b"[2001:db8::7], 10.0.0.5", "2001:db8::7"),
-            (b"[203.0.113.2], 10.0.0.5", "10.1.2.3"),
-            (b"203.0.113.2, ,", "203.0.113.2"),
-        ] {
-            assert_eq!(client("10.1.2.3", "10.0.0.0/8", &[sent]), ip(expected));
-        }
-    }
-
-    #[test]
-    fn ipv4_mapped_addresses_match_ipv4_networks() {
-        // A dual-stack listener reports the proxy as ::ffff:172.18.0.1.
-        let forwarded: &[&[u8]] = &[b"::ffff:203.0.113.2"];
-        assert_eq!(
-            client("::ffff:172.18.0.1", "172.16.0.0/12", forwarded),
-            ip("203.0.113.2")
-        );
-        assert_eq!(
-            client("::ffff:198.51.100.4", "172.16.0.0/12", forwarded),
-            ip("198.51.100.4")
-        );
-    }
-
-    #[test]
-    fn repeated_forwarded_headers_form_one_chain() {
-        // Client-supplied line first, then the line the trusted proxy added.
-        let forwarded: &[&[u8]] = &[b"198.51.100.9", b"203.0.113.2"];
-        assert_eq!(
-            client("10.1.2.3", "10.0.0.0/8", forwarded),
-            ip("203.0.113.2")
-        );
     }
 
     #[test]

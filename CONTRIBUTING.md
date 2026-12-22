@@ -53,7 +53,7 @@ pnpm test
 - `licenses:generate` rewrites `DEPENDENCY_LICENSES.csv`. Commit the file if it changed.
 - `test:prepare` builds the image and the command-line tool and installs the browsers. If a browser does not start on Linux, `pnpm exec playwright install --with-deps` adds the system packages it needs.
 - `pnpm test` uses Chromium, Firefox, and WebKit. `pnpm run test:local` uses only Chromium and is faster.
-- The end-to-end tests start the services of `docker-compose.dev.yaml` on the ports 3000 to 3002 and 6380. If something already answers on port 3000, they use that instead, so stop `pnpm run dev` first.
+- The end-to-end tests start the services of `docker-compose.dev.yaml` on the ports 3000 to 3003 and 6380. If something already answers on port 3000, they use that instead, so stop `pnpm run dev` first.
 - CI also runs the unit tests of the client on Windows, and with Node.js 22 on Linux.
 
 Some variables change where things run. All of them are optional:
@@ -61,9 +61,10 @@ Some variables change where things run. All of them are optional:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NYANBIN_VALKEY_PORT` | `6380` | Port of Valkey in development. `NYANBIN_REDIS_URL` has to name the same port |
-| `NYANBIN_E2E_URL` | `http://127.0.0.1:3000` | The app that the end-to-end tests use. If you set it, they start nothing in Docker, and they skip what needs Valkey or the next two services, unless you also set `NYANBIN_E2E_OPS_URL` |
+| `NYANBIN_E2E_URL` | `http://127.0.0.1:3000` | The app that the end-to-end tests use. If you set it, they start nothing in Docker, and they skip what needs Valkey or the next three services, unless you also set `NYANBIN_E2E_OPS_URL` |
 | `NYANBIN_E2E_OPS_URL` | `http://127.0.0.1:3001` | The same with low rate limits and CORS |
 | `NYANBIN_E2E_PRESSURE_URL` | `http://127.0.0.1:3002` | The same with a small storage budget |
+| `NYANBIN_E2E_FULL_URL` | `http://127.0.0.1:3003` | The same with a Valkey that runs out of memory |
 | `PLAYWRIGHT_REUSE_SERVER` | not set | `1` lets the tests use services that already run, even if `CI` is set |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | not set | Another Chromium than the one from Playwright |
 

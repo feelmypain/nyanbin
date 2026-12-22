@@ -245,7 +245,7 @@ docker compose exec app nyanbin-admin stats
 
 - `/api/live` answers as long as the process runs. `/api/ready` answers `200` only if Valkey works too, and `503` otherwise.
 - Without Valkey, the app does not start, and a running app refuses everything that concerns notes. It recovers by itself once Valkey is back.
-- The app closes a connection that is idle for 30 seconds, takes longer than 30 seconds to send its headers, stalls for 30 seconds in the middle of a request, or stops reading an answer for a minute. Only the upload of a note may be larger than 16 KiB.
+- The app closes a connection that is idle for 30 seconds, takes longer than 30 seconds to send its headers, stalls for 30 seconds in the middle of a request, or stops reading an answer for a minute. It refuses JSON larger than 16 KiB, except in the upload of a note.
 - The container runs as user 10001 with a read-only file system, no capabilities, `no-new-privileges`, and a small `/tmp`. Keep these settings if you write your own Compose file, and pin the image to a version.
 
 ## Command line

@@ -221,6 +221,8 @@ function inPieces(body: string): string | Blob {
 
 /** Sends one request and reads its whole answer. Fails only when no whole answer came back. */
 async function exchange(client: ClientOptions, method: string, path: string, body?: string): Promise<{ response: Response; text: string }> {
+  // A code of its own, because nothing is uncertain about a request that never left.
+  if (client.signal?.aborted) throw new NyanbinError('INTERRUPTED', 'the request was interrupted', { cause: client.signal.reason })
   const silence = new AbortController()
   const signal = client.signal ? AbortSignal.any([silence.signal, client.signal]) : silence.signal
   let timer: ReturnType<typeof setTimeout> | undefined

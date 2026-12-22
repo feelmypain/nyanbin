@@ -35,6 +35,7 @@ export type NyanbinErrorCode =
   | 'INVALID_DELETE_TOKEN'
   | 'AUTHENTICATION_FAILED'
   | 'INVALID_RESPONSE'
+  | 'INTERRUPTED'
   | 'NETWORK_ERROR'
   | 'API_ERROR'
 

@@ -11,9 +11,7 @@
 	"type": "module",
 	"devDependencies": {
 		"@sveltejs/adapter-static": "^3.0.10",
-		"@sveltejs/kit": "^2.61.1",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
-		"svelte": "^5.55.9",
 		"svelte-check": "^4.4.8",
 		"typescript": "^6.0.3",
 		"vite": "^8.0.14"
@@ -21,8 +19,10 @@
 	"dependencies": {
 		"@fontsource/atkinson-hyperlegible": "^5.2.7",
 		"@fontsource/m-plus-rounded-1c": "^5.2.7",
+		"@sveltejs/kit": "^2.61.1",
 		"nyanbin": "workspace:*",
 		"pretty-bytes": "^7.1.0",
+		"svelte": "^5.55.9",
 		"uqr": "^0.1.3"
 	}
 }

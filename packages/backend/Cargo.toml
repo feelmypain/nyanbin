@@ -5,6 +5,7 @@ authors = ["cupcakearmy <hi@nicco.io>", "Nyanbin contributors"]
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
+default-run = "nyanbin"
 
 [lib]
 name = "nyanbin"

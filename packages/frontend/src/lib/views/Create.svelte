@@ -1,16 +1,18 @@
 <script lang="ts">
-	import { API, sealNote, sealedBytes, sealedFileBytes, sealedTextBytes, type PrivatePayload, type SealStage, type SealedNote, type Status } from 'nyanbin/shared'
+	import { API, UnconfirmedNoteError, escapeTerminalLine, sealNote, sealedBytes, sealedFileBytes, sealedTextBytes, type PrivatePayload, type SealStage, type SealedNote, type Status } from 'nyanbin/shared'
 	import { onDestroy, tick } from 'svelte'
 	import { afterNavigate } from '$app/navigation'
+	import { Action } from '$lib/action.svelte'
 	import { clearDraft, draft } from '$lib/draft.svelte'
 	import { Failure, retryHint } from '$lib/failure.svelte'
-	import { FileProblem, addFiles, mimeType, readFile } from '$lib/files'
+	import { FileProblem, addFiles, isReadable, mimeType, readFile } from '$lib/files'
 	import { locale, t } from '$lib/i18n'
-	import { leaving } from '$lib/leaving.svelte'
+	import { leaving, type Loss } from '$lib/leaving.svelte'
 	import type { MessageKey } from '$lib/messages'
 	import { loadStatus, status } from '$lib/status'
 	import { accent } from '$lib/theme'
 	import Button from '$lib/ui/Button.svelte'
+	import CopyButton from '$lib/ui/CopyButton.svelte'
 	import FileUpload from '$lib/ui/FileUpload.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
 	import MarkdownView from '$lib/ui/MarkdownView.svelte'
@@ -21,13 +23,15 @@
 	import Switch from '$lib/ui/Switch.svelte'
 	import TextArea from '$lib/ui/TextArea.svelte'
 	import TextInput from '$lib/ui/TextInput.svelte'
-	import { focus, formatBytes, formatDuration, insecure, safeFilename } from '$lib/utils'
+	import { focus, formatBytes, formatDuration, insecure } from '$lib/utils'
 
 	/** Why the last attempt failed: something to correct in the draft, or a request that failed. */
 	type Problem = { key: MessageKey } | FileProblem | Failure
 	type Composer =
 		| { state: 'editing'; problem?: Problem }
 		| { state: 'sealing'; stage: SealStage }
+		/** The upload got no answer, so the note may be stored or not. The draft is kept until that is clear. */
+		| { state: 'unconfirmed'; note: SealedNote; failure: Failure }
 		| { state: 'sealed'; note: SealedNote }
 		/** The note has ended while its link was on screen, because it was revoked here or for another reason. */
 		| { state: 'gone'; revoked: boolean }
@@ -62,18 +66,17 @@
 	let overage = $derived(envelopeBytes - limits.maxEnvelopeBytes)
 	let largestPart = $derived.by(() => {
 		const largest = fileBytes.indexOf(Math.max(...fileBytes))
-		return fileBytes[largest] >= textBytes ? label(files[largest]) : $t('create.note_content')
+		return fileBytes[largest] >= textBytes ? files[largest].name : $t('create.note_content')
 	})
 
 	let editing = $derived(composer.state === 'editing' && !insecure)
 	let empty = $derived(draft.text === '' && files.length === 0)
 	let passwordMissing = $derived(protect && draft.password === '')
-	// A problem with an attachment ends when the attachment is removed.
-	let problem = $derived(
-		composer.state === 'editing' && !(composer.problem instanceof FileProblem && !files.includes(composer.problem.file)) ? composer.problem : undefined
-	)
+	let problem = $derived(composer.state === 'editing' ? composer.problem : undefined)
 
-	$effect(() => leaving.guard(composer.state === 'sealing' ? 'sealing' : composer.state === 'sealed' ? 'link' : null))
+	/** What would be lost by leaving. */
+	const LOSSES: Record<Composer['state'], Loss | null> = { editing: null, sealing: 'sealing', unconfirmed: 'link', sealed: 'link', gone: null }
+	$effect(() => leaving.guard(LOSSES[composer.state]))
 	onDestroy(() => leaving.guard(null))
 	// Only once the link is on screen. A visitor who left before that finds the draft again.
 	$effect(() => {
@@ -84,10 +87,25 @@
 		if (composer.state !== 'sealing') composer = { state: 'editing' }
 	})
 
-	const label = (file: File) => safeFilename(file.name, $t('files.unnamed'))
-	const attach = (incoming: Iterable<File>) => (draft.files = addFiles(draft.files, incoming))
 	const forgetProblem = () => {
 		if (problem) composer = { state: 'editing' }
+	}
+	const detach = (file: File) => (draft.files = draft.files.filter((other) => other !== file))
+
+	/** Takes files in at once. Those that turn out to be unreadable, such as folders, are taken out again and named. */
+	async function attach(incoming: Iterable<File>) {
+		const given = [...incoming]
+		forgetProblem()
+		const before = draft.files.length
+		draft.files = addFiles(draft.files, given)
+		const taken = draft.files.slice(before)
+		const refused: File[] = []
+		for (const [index, file] of given.entries()) {
+			if (await isReadable(file)) continue
+			detach(taken[index])
+			refused.push(file)
+		}
+		if (refused.length > 0 && composer.state === 'editing') composer = { state: 'editing', problem: new FileProblem(refused, 'create.errors.file_refused') }
 	}
 
 	function paste(event: ClipboardEvent) {
@@ -129,9 +147,26 @@
 			const note = await sealNote(payload, { ...request, onStage: (stage) => (composer = { state: 'sealing', stage }) }, API)
 			composer = { state: 'sealed', note }
 		} catch (cause) {
-			composer = { state: 'editing', problem: cause instanceof FileProblem ? cause : await diagnose(new Failure(cause), request) }
+			if (cause instanceof UnconfirmedNoteError) composer = { state: 'unconfirmed', note: cause.note, failure: new Failure(cause) }
+			else composer = { state: 'editing', problem: cause instanceof FileProblem ? cause : await diagnose(new Failure(cause), request) }
 		}
 	}
+
+	/** Asks what became of a note whose upload got no answer. */
+	const check = new Action(async () => {
+		if (composer.state !== 'unconfirmed') return
+		const unconfirmed = composer
+		const { note } = unconfirmed
+		let next: Composer
+		try {
+			await API.info(note.id)
+			next = { state: 'sealed', note }
+		} catch (cause) {
+			const failure = new Failure(cause)
+			next = failure.code === 'note_not_found' ? { state: 'editing', problem: failure } : { state: 'unconfirmed', note, failure }
+		}
+		if (composer === unconfirmed) composer = next
+	})
 
 	/** An instance that was restarted can allow less than this page knows. Then the visitor has to choose again. */
 	async function diagnose(failure: Failure, request: { expiresIn: number; maxReads: number }): Promise<Problem> {
@@ -158,14 +193,26 @@
 			const { code = '', status = 0 } = problem
 			return $t(EXPLANATIONS[code] ?? EXPLANATIONS[status] ?? 'create.errors.failed', { retry: $retryHint(problem) })
 		}
-		return $t(problem.key, problem instanceof FileProblem ? { name: label(problem.file) } : {})
+		return $t(problem.key, problem instanceof FileProblem ? { name: problem.files.map(({ name }) => escapeTerminalLine(name)).join(', ') } : {})
 	}
 </script>
 <svelte:document onpaste={paste} ondragover={drag} ondrop={drag}/>
 {#if composer.state === 'sealed'}
 	<NoteResult note={composer.note} ongone={(revoked) => (composer = { state: 'gone', revoked })} oncreateanother={createAnother}/>
+{:else if composer.state === 'unconfirmed'}
+	<section class="panel outcome" data-testid="create-unconfirmed">
+		{#key composer.failure}
+			<p class="notice error" role="alert" {@attach focus}>{composer.failure.status === 429 ? $t('common.rate_limited', { retry: $retryHint(composer.failure) }) : $t('create.unconfirmed')}</p>
+		{/key}
+		<label><span>{$t('result.share_link')}</span><textarea data-testid="share-link" dir="ltr" readonly rows="3" value={composer.note.url}></textarea></label>
+		<div class="actions">
+			<Button variant="primary" type="button" disabled={check.now.state === 'working'} onclick={check.run}>{check.now.state === 'working' ? $t('common.working') : $t('create.check')}</Button>
+			<CopyButton data-testid="copy-link" text={composer.note.url} label={$t('result.copy')} failure={$t('result.copy_failed')}/>
+			<Button type="button" onclick={() => leaving.ask(createAnother)}>{$t('create.back')}</Button>
+		</div>
+	</section>
 {:else if composer.state === 'gone'}
-	<section class="panel gone" data-testid="create-result">
+	<section class="panel outcome" data-testid="create-result">
 		<div class="notice" class:success={composer.revoked} role="status">
 			<h2 {@attach focus}>{composer.revoked ? $t('result.revoked_title') : $t('show.missing_title')}</h2>
 			<p>{composer.revoked ? $t('result.revoked_body') : $t('show.missing_body')}</p>
@@ -205,7 +252,7 @@
 			{#if capabilities.files}
 				<div class="attach">
 					<FileUpload disabled={!editing} onadd={attach}/>
-					<PastedFilesPreview {files} onremove={(removed) => (draft.files = draft.files.filter((file) => file !== removed))}/>
+					<PastedFilesPreview {files} onremove={(file) => { detach(file); forgetProblem() }}/>
 				</div>
 			{/if}
 			<p class="local-note">🔒 <strong>{$t('create.local_title')}</strong> {$t('create.local_body')}</p>
@@ -242,7 +289,7 @@
 {/if}
 <style>
 	.intro { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-5); margin-bottom: var(--space-5); } .intro h1 { max-width: 18ch; margin-top: var(--space-3); font-size: var(--text-2xl); background: linear-gradient(92deg, var(--accent-700) 20%, var(--accent-500)); -webkit-background-clip: text; background-clip: text; color: transparent; } .intro p { max-width: 60ch; margin-top: var(--space-2); color: var(--ink-soft); font-size: var(--text-lg); } .cat-art { position: relative; width: 9rem; height: 4.5rem; color: var(--accent-600); } .cat-head { position: absolute; inset-block-end: 0; inset-inline-end: 0; padding: var(--space-3); border: 2px solid var(--accent-600); border-radius: 45% 45% 35% 35%; background: var(--surface-accent); font: var(--text-sm)/1 var(--font-mono); animation: bob 8s ease-in-out infinite; } .cat-head::before, .cat-head::after { content: ''; position: absolute; inset-block-start: -.58rem; width: 0; height: 0; border-inline: .42rem solid transparent; border-block-end: .68rem solid var(--accent-600); } .cat-head::before { inset-inline-start: .7rem; transform: rotate(-14deg); } .cat-head::after { inset-inline-end: .7rem; transform: rotate(14deg); } .cat-head b { margin-inline: var(--space-1); } .tail { position: absolute; width: 5rem; height: 3rem; inset-block-end: .25rem; inset-inline-start: .5rem; border-block-end: .4rem solid var(--accent-600); border-inline-start: .4rem solid var(--accent-600); border-radius: 0 0 0 100%; transform-origin: 100% 100%; animation: tail 6.5s ease-in-out infinite; } @keyframes bob { 50% { transform: translateY(-.2rem); } } @keyframes tail { 50% { transform: rotate(3deg); } }
-	.notices > :global(*) { margin-bottom: var(--space-4); } .gone { display: grid; justify-items: start; gap: var(--space-4); padding: var(--space-5); } .gone .notice { justify-self: stretch; } .composer { display: grid; grid-template-columns: minmax(0, 2fr) 18rem; } .editor { padding: var(--space-5); } .attach { margin-top: var(--space-5); } .options { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-inline-start: 1px solid var(--border); background: var(--surface-accent); border-radius: 0 var(--radius-lg) var(--radius-lg) 0; } .format-row { display: flex; align-items: end; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); } .formats { display: flex; flex-wrap: wrap; gap: var(--space-2); } .formats legend { width: 100%; margin-bottom: var(--space-1); } .formats label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 2.25rem; padding: var(--space-1) var(--space-3); border: 1px solid var(--border-strong); border-radius: 99rem; background: var(--surface); cursor: pointer; font-weight: 700; transition: border-color var(--duration-ui) var(--ease-out), background var(--duration-ui) var(--ease-out); } .formats label:hover { border-color: var(--accent-600); } .formats label:has(input:checked) { border-color: var(--accent-600); background: var(--surface-strong); } .formats input { width: 1.05rem; min-height: 1.05rem; margin: 0; accent-color: var(--accent-600); } .preview-toggle { flex-shrink: 0; min-width: 6rem; } .preview { min-height: 18rem; margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: auto; } .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; } .empty-preview { color: var(--ink-muted); } .local-note { margin-block: var(--space-4) 0; color: var(--ink-soft); } details { padding: var(--space-2) var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); transition: border-color var(--duration-ui) var(--ease-out); } details:hover, details[open] { border-color: var(--accent-600); } details summary { min-height: 2.75rem; cursor: pointer; font-weight: 700; } details p { margin-block: var(--space-3) var(--space-2); padding-top: var(--space-3); border-top: 1px dashed var(--border); color: var(--ink-muted); font-size: var(--text-sm); line-height: 1.6; } .summary { display: grid; gap: var(--space-1); padding-block: var(--space-3); border-block: 1px solid var(--border); color: var(--ink-muted); font-size: var(--text-sm); } .create { width: 100%; } .live, .form-error { grid-column: 1 / -1; } .live { min-height: 1px; } .form-error { margin: var(--space-4); }
+	.notices > :global(*) { margin-bottom: var(--space-4); } .outcome { display: grid; gap: var(--space-4); padding: var(--space-5); } .outcome > :global(button) { justify-self: start; } .outcome textarea { margin-top: var(--space-2); overflow-wrap: anywhere; font-family: var(--font-mono); } .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); } .composer { display: grid; grid-template-columns: minmax(0, 2fr) 18rem; } .editor { padding: var(--space-5); } .attach { margin-top: var(--space-5); } .options { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-inline-start: 1px solid var(--border); background: var(--surface-accent); border-radius: 0 var(--radius-lg) var(--radius-lg) 0; } .format-row { display: flex; align-items: end; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); } .formats { display: flex; flex-wrap: wrap; gap: var(--space-2); } .formats legend { width: 100%; margin-bottom: var(--space-1); } .formats label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 2.25rem; padding: var(--space-1) var(--space-3); border: 1px solid var(--border-strong); border-radius: 99rem; background: var(--surface); cursor: pointer; font-weight: 700; transition: border-color var(--duration-ui) var(--ease-out), background var(--duration-ui) var(--ease-out); } .formats label:hover { border-color: var(--accent-600); } .formats label:has(input:checked) { border-color: var(--accent-600); background: var(--surface-strong); } .formats input { width: 1.05rem; min-height: 1.05rem; margin: 0; accent-color: var(--accent-600); } .preview-toggle { flex-shrink: 0; min-width: 6rem; } .preview { min-height: 18rem; margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: auto; } .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; } .empty-preview { color: var(--ink-muted); } .local-note { margin-block: var(--space-4) 0; color: var(--ink-soft); } details { padding: var(--space-2) var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); transition: border-color var(--duration-ui) var(--ease-out); } details:hover, details[open] { border-color: var(--accent-600); } details summary { min-height: 2.75rem; cursor: pointer; font-weight: 700; } details p { margin-block: var(--space-3) var(--space-2); padding-top: var(--space-3); border-top: 1px dashed var(--border); color: var(--ink-muted); font-size: var(--text-sm); line-height: 1.6; } .summary { display: grid; gap: var(--space-1); padding-block: var(--space-3); border-block: 1px solid var(--border); color: var(--ink-muted); font-size: var(--text-sm); } .create { width: 100%; } .live, .form-error { grid-column: 1 / -1; } .live { min-height: 1px; } .form-error { margin: var(--space-4); }
 	.create > :global(button) { width: 100%; } .create .help { margin-top: var(--space-3); text-align: center; }
 	:global([dir='rtl']) .options { border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
 	:global([dir='rtl']) .tail { border-radius: 0 0 100% 0; transform-origin: 0 100%; animation-name: tail-rtl; }

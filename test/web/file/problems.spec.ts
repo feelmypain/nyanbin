@@ -21,6 +21,33 @@ test('a file that can no longer be read is named, and removing it is enough', as
   await expect(page.getByTestId('create-result')).toBeVisible()
 })
 
+test('what cannot be read is left out at once, and named', async ({ page }) => {
+  // A folder can be dropped like a file, and only fails once it is read.
+  await page.addInitScript(() => {
+    const { stream } = Blob.prototype
+    Blob.prototype.stream = function (this: File) {
+      if (!this.name.startsWith('folder')) return stream.call(this)
+      return new ReadableStream({ start: (controller) => controller.error(new DOMException('Gone', 'NotFoundError')) })
+    }
+  })
+  await page.goto('/')
+  await page.getByTestId('file-upload').setInputFiles([text('folder one'), text('fine.txt'), text('folder two')])
+  await expect(page.getByRole('alert')).toContainText('left out: folder one, folder two.')
+  await expect(page.getByTestId('attachment-list').getByRole('listitem')).toHaveCount(1)
+  await page.getByTestId('create-button').click()
+  await expect(page.getByTestId('create-result')).toBeVisible()
+})
+
+test('a file gets a name that every system takes', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('file-upload').setInputFiles([text('.env'), text('aux.txt')])
+  await page.getByTestId('create-button').click()
+  await reveal(page, await page.getByTestId('share-link').inputValue())
+  const files = page.getByTestId('revealed-files').getByRole('listitem')
+  await expect(files.nth(0)).toContainText('_env')
+  await expect(files.nth(1)).toContainText('_aux.txt')
+})
+
 test('a file type that the envelope does not take does not stop the note', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('file-upload').setInputFiles([text('a.txt', 'text/plain; charset=utf-8'), text('b.bin', 'strange')])

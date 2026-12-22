@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { readsLeft, seal } from '../../utils'
+import { readsLeft, seal, SERVER } from '../../utils'
 import { about, hold, NOTE, refuse, REVEAL } from '../support'
 
 test('the complete link can be pasted over an incomplete one', async ({ page }) => {
@@ -18,8 +18,44 @@ test('a damaged link can be replaced after its only reveal', async ({ page }) =>
   await page.getByTestId('show-note-button').click()
   await expect(page.getByRole('alert')).toContainText('probably damaged')
   expect(await readsLeft(note)).toBe('gone')
+  // Another slip on the way to the right link costs nothing either.
+  await page.goto(note.url.slice(0, -5))
+  await expect(page.getByRole('alert')).toContainText('probably damaged')
   await page.goto(note.url)
   await expect(page.getByTestId('result')).toContainText('Not lost.')
+})
+
+test('an address that changes during a reveal does not lose the note', async ({ page }) => {
+  const note = await seal({ text: 'Caught in between.' })
+  const release = await hold(page, REVEAL)
+  await page.goto(note.url)
+  await page.getByTestId('show-note-button').click()
+  await expect(page.getByTestId('show-note-button')).toBeDisabled()
+  await page.goto(note.url.slice(0, -5))
+  release()
+  await expect(page.getByRole('alert')).toContainText('probably damaged')
+  await page.goto(note.url)
+  await expect(page.getByTestId('result')).toContainText('Caught in between.')
+})
+
+test('an open note stays although its address changes', async ({ page }) => {
+  const note = await seal({ text: 'Open for good.' })
+  await page.goto(note.url)
+  await page.getByTestId('show-note-button').click()
+  await expect(page.getByTestId('result')).toContainText('Open for good.')
+  await page.goto(note.url.slice(0, -5))
+  await page.goto(note.url)
+  await expect(page).toHaveURL(note.url)
+  await expect(page.getByTestId('result')).toContainText('Open for good.')
+})
+
+test('the only copy is called that, whoever used the other reveals', async ({ page }) => {
+  const note = await seal({ maxReads: 2 })
+  await page.goto(note.url)
+  await expect(page.getByTestId('note-lifecycle')).toContainText('2')
+  await fetch(`${SERVER}/api/notes/${note.id}/reveal`, { method: 'POST' })
+  await page.getByTestId('show-note-button').click()
+  await expect(page.getByTestId('result')).toContainText('this page holds the only copy')
 })
 
 test('a mistyped password can be corrected after the only reveal', async ({ page }) => {

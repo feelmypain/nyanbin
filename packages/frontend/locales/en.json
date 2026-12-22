@@ -49,6 +49,10 @@
 			"title": "Leave before the note is open?",
 			"body": "One reveal is already used. If you leave now, it is lost."
 		},
+		"copy": {
+			"title": "Leave the only copy of this note?",
+			"body": "The server has deleted this note, so nobody can open it again. Copy or save what you need first."
+		},
 		"stay": "Stay on this page",
 		"confirm": "Leave without saving"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "This instance is nearly out of storage. Try a smaller note, or try again later. Your draft remains here.",
 			"writes_disabled": "The operator has paused new notes on this instance. Your draft remains here; try again later.",
 			"unavailable": "This instance is temporarily unavailable. Your draft remains here; try again in a moment.",
-			"file_name": "“{name}” is not a valid attachment name. Rename the file and add it again.",
+			"file_refused": "Could not be read, so left out: {name}. To send a folder, pack it into a ZIP file first.",
 			"file_unreadable": "“{name}” could not be read. Remove it and add it again.",
 			"too_slow": "The upload took longer than the server allows. Your draft remains here. Try a smaller note or a faster connection."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Share encrypted notes and attachments with an expiring secret link.",
 		"password_required": "Enter a password or turn password protection off.",
 		"loading_instance": "Loading this instance’s limits and capabilities…",
-		"draft_kept": "Your draft remains in this browser."
+		"draft_kept": "Your draft remains in this browser.",
+		"unconfirmed": "The server did not confirm this note, but it may have been stored all the same. If so, the link below opens it. Your draft is still here.",
+		"check": "Check again",
+		"back": "Back to the draft"
 	},
 	"files": {
 		"add": "Add attachments",

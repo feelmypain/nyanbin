@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { decodeBase64Url, type PrivateFile, type PrivatePayload } from 'nyanbin/shared'
+	import { SvelteSet } from 'svelte/reactivity'
 	import { locale, t } from '$lib/i18n'
+	import { leaving } from '$lib/leaving.svelte'
 	import { focus, formatBytes, safeFilename } from '$lib/utils'
 	import Button from './Button.svelte'
 	import CopyButton from './CopyButton.svelte'
@@ -11,8 +13,14 @@
 	let { payload, last }: Props = $props()
 	/** Which attachment is shown in the page. */
 	let previewed = $state<number>()
+	/** The attachments that have been saved or shown. */
+	const seen = new SvelteSet<PrivateFile>()
+	// A text is read by the time the tab is closed, and a question would be in the way of every
+	// reader. An attachment that nobody has looked at yet is worth one.
+	$effect(() => leaving.guard(last ? 'copy' : null, seen.size < payload.files.length))
 
 	function download(file: PrivateFile) {
+		seen.add(file)
 		// Never a type that the browser would open instead of saving.
 		const url = URL.createObjectURL(new Blob([decodeBase64Url(file.data)], { type: 'application/octet-stream' }))
 		const link = document.createElement('a')
@@ -46,7 +54,7 @@
 					<li>
 						<span class="meta"><strong><bdi>{safeFilename(file.name, $t('files.unnamed'))}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type || $t('files.unknown_type')}</bdi></small></span>
 						<span class="actions">
-							{#if canPreview(file)}<Button type="button" onclick={() => (previewed = open ? undefined : index)} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</Button>{/if}
+							{#if canPreview(file)}<Button type="button" onclick={() => { seen.add(file); previewed = open ? undefined : index }} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</Button>{/if}
 							<Button data-testid={`download-file-${index}`} type="button" onclick={() => download(file)}>{$t('show.download')}</Button>
 						</span>
 						{#if open}<FilePreview id={`attachment-preview-${index}`} {file}/>{/if}

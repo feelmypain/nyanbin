@@ -14,7 +14,7 @@
 	// programmatic navigation. A reload or a closing tab gets the browser's own prompt, the
 	// only one a page may show then. Cancelling a history step makes SvelteKit undo it.
 	beforeNavigate((navigation) => {
-		if (leaving.now.state === 'free') return
+		if (leaving.now.state === 'free' || (navigation.type === 'leave' && !leaving.now.closing)) return
 		navigation.cancel()
 		if (navigation.type === 'leave') return
 		const { delta, to } = navigation

@@ -49,6 +49,10 @@
 			"title": "¿Salir antes de que se abra la nota?",
 			"body": "Ya se ha consumido un acceso. Si sales ahora, se pierde."
 		},
+		"copy": {
+			"title": "¿Salir de la única copia de esta nota?",
+			"body": "El servidor ha borrado esta nota, así que nadie podrá volver a abrirla. Copia o guarda primero lo que necesites."
+		},
 		"stay": "Quedarse en esta página",
 		"confirm": "Salir sin guardar"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "A esta instancia casi no le queda espacio de almacenamiento. Prueba con una nota más pequeña o vuelve a intentarlo más tarde. Tu borrador permanece aquí.",
 			"writes_disabled": "Quien administra esta instancia ha pausado la creación de notas nuevas. Tu borrador permanece aquí; vuelve a intentarlo más tarde.",
 			"unavailable": "Esta instancia no está disponible temporalmente. Tu borrador permanece aquí; vuelve a intentarlo en un momento.",
-			"file_name": "«{name}» no es un nombre válido para un archivo adjunto. Cambia el nombre del archivo y vuelve a añadirlo.",
+			"file_refused": "No se pudo leer ni añadir: {name}. Para enviar una carpeta, comprímela primero en un archivo ZIP.",
 			"file_unreadable": "No se pudo leer «{name}». Quita el archivo y vuelve a añadirlo.",
 			"too_slow": "La subida tardó más de lo que permite el servidor. Tu borrador permanece aquí. Prueba con una nota más pequeña o una conexión más rápida."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Comparte notas y archivos adjuntos cifrados mediante un enlace secreto con caducidad.",
 		"password_required": "Introduce una contraseña o desactiva la protección con contraseña.",
 		"loading_instance": "Cargando los límites y las funciones de esta instancia…",
-		"draft_kept": "Tu borrador permanece en este navegador."
+		"draft_kept": "Tu borrador permanece en este navegador.",
+		"unconfirmed": "El servidor no confirmó esta nota, pero puede haberse guardado de todos modos. En ese caso, el enlace de abajo la abre. Tu borrador sigue aquí.",
+		"check": "Comprobar de nuevo",
+		"back": "Volver al borrador"
 	},
 	"files": {
 		"add": "Añadir archivos adjuntos",

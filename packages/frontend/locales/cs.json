@@ -49,6 +49,10 @@
 			"title": "Odejít dřív, než se zpráva otevře?",
 			"body": "Jedno zobrazení už je spotřebované. Pokud teď odejdete, propadne."
 		},
+		"copy": {
+			"title": "Opustit jedinou kopii této zprávy?",
+			"body": "Server tuto zprávu smazal, takže ji už nikdo znovu neotevře. Nejprve si zkopírujte nebo uložte, co potřebujete."
+		},
 		"stay": "Zůstat na této stránce",
 		"confirm": "Odejít bez uložení"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "Této instanci téměř došlo úložiště. Zkuste menší zprávu, nebo to zkuste znovu později. Váš koncept zůstává tady.",
 			"writes_disabled": "Provozovatel na této instanci pozastavil vytváření nových zpráv. Váš koncept zůstává tady; zkuste to znovu později.",
 			"unavailable": "Tato instance je dočasně nedostupná. Váš koncept zůstává tady; zkuste to za chvíli znovu.",
-			"file_name": "„{name}“ není platný název přílohy. Soubor přejmenujte a znovu přidejte.",
+			"file_refused": "Nepodařilo se přečíst, a proto ani přidat: {name}. Chcete-li poslat složku, nejprve ji zabalte do souboru ZIP.",
 			"file_unreadable": "Soubor „{name}“ se nepodařilo přečíst. Odeberte ho a znovu přidejte.",
 			"too_slow": "Odesílání trvalo déle, než server dovoluje. Váš koncept zůstává tady. Zkuste menší zprávu nebo rychlejší připojení."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Sdílejte šifrované zprávy a přílohy pomocí tajného odkazu s omezenou platností.",
 		"password_required": "Zadejte heslo, nebo ochranu heslem vypněte.",
 		"loading_instance": "Načítání limitů a možností této instance…",
-		"draft_kept": "Váš koncept zůstává v tomto prohlížeči."
+		"draft_kept": "Váš koncept zůstává v tomto prohlížeči.",
+		"unconfirmed": "Server tuto zprávu nepotvrdil, ale mohl ji přesto uložit. V tom případě ji otevře odkaz níže. Váš koncept je stále tady.",
+		"check": "Zkontrolovat znovu",
+		"back": "Zpět ke konceptu"
 	},
 	"files": {
 		"add": "Přidat přílohy",

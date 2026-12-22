@@ -49,6 +49,10 @@
 			"title": "Quitter avant l’ouverture de la note ?",
 			"body": "Une ouverture est déjà utilisée. Si vous partez maintenant, elle est perdue."
 		},
+		"copy": {
+			"title": "Quitter la seule copie de cette note ?",
+			"body": "Le serveur a supprimé cette note : plus personne ne pourra l’ouvrir. Copiez ou enregistrez d’abord ce dont vous avez besoin."
+		},
 		"stay": "Rester sur cette page",
 		"confirm": "Quitter sans enregistrer"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "L’espace de stockage de cette instance est presque plein. Essayez avec une note plus petite ou réessayez plus tard. Votre brouillon reste ici.",
 			"writes_disabled": "L’opérateur a suspendu la création de nouvelles notes sur cette instance. Votre brouillon reste ici ; réessayez plus tard.",
 			"unavailable": "Cette instance est temporairement indisponible. Votre brouillon reste ici ; réessayez dans un instant.",
-			"file_name": "« {name} » n’est pas un nom de pièce jointe valide. Renommez le fichier, puis ajoutez-le à nouveau.",
+			"file_refused": "Impossible de lire, et donc d’ajouter : {name}. Pour envoyer un dossier, placez-le d’abord dans un fichier ZIP.",
 			"file_unreadable": "Impossible de lire « {name} ». Retirez ce fichier, puis ajoutez-le à nouveau.",
 			"too_slow": "L’envoi a pris plus de temps que le serveur ne l’autorise. Votre brouillon reste ici. Essayez avec une note plus petite ou une connexion plus rapide."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Partagez des notes et des pièces jointes chiffrées grâce à un lien secret temporaire.",
 		"password_required": "Saisissez un mot de passe ou désactivez la protection par mot de passe.",
 		"loading_instance": "Chargement des limites et fonctionnalités de cette instance…",
-		"draft_kept": "Votre brouillon reste dans ce navigateur."
+		"draft_kept": "Votre brouillon reste dans ce navigateur.",
+		"unconfirmed": "Le serveur n’a pas confirmé cette note, mais elle a peut-être été enregistrée quand même. Dans ce cas, le lien ci-dessous l’ouvre. Votre brouillon est toujours ici.",
+		"check": "Vérifier à nouveau",
+		"back": "Revenir au brouillon"
 	},
 	"files": {
 		"add": "Ajouter des pièces jointes",

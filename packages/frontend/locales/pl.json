@@ -49,6 +49,10 @@
 			"title": "Wyjść, zanim notatka się otworzy?",
 			"body": "Jeden odczyt jest już zużyty. Jeśli teraz wyjdziesz, przepadnie."
 		},
+		"copy": {
+			"title": "Opuścić jedyną kopię tej notatki?",
+			"body": "Serwer usunął tę notatkę, więc nikt nie otworzy jej ponownie. Najpierw skopiuj lub zapisz to, czego potrzebujesz."
+		},
 		"stay": "Zostań na tej stronie",
 		"confirm": "Wyjdź bez zapisywania"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "W tej instancji prawie zabrakło miejsca. Spróbuj z mniejszą notatką albo spróbuj ponownie później. Wersja robocza pozostaje tutaj.",
 			"writes_disabled": "Operator wstrzymał tworzenie nowych notatek w tej instancji. Wersja robocza pozostaje tutaj. Spróbuj ponownie później.",
 			"unavailable": "Ta instancja jest chwilowo niedostępna. Wersja robocza pozostaje tutaj. Spróbuj ponownie za chwilę.",
-			"file_name": "„{name}” nie jest prawidłową nazwą załącznika. Zmień nazwę pliku i dodaj go ponownie.",
+			"file_refused": "Nie udało się odczytać, więc nie dodano: {name}. Aby wysłać folder, najpierw spakuj go do pliku ZIP.",
 			"file_unreadable": "Nie udało się odczytać pliku „{name}”. Usuń go i dodaj ponownie.",
 			"too_slow": "Przesyłanie trwało dłużej, niż pozwala serwer. Wersja robocza pozostaje tutaj. Spróbuj z mniejszą notatką lub szybszym połączeniem."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Udostępniaj zaszyfrowane notatki i załączniki za pomocą wygasającego tajnego łącza.",
 		"password_required": "Wprowadź hasło albo wyłącz ochronę hasłem.",
 		"loading_instance": "Wczytywanie limitów i możliwości tej instancji…",
-		"draft_kept": "Wersja robocza pozostaje w tej przeglądarce."
+		"draft_kept": "Wersja robocza pozostaje w tej przeglądarce.",
+		"unconfirmed": "Serwer nie potwierdził tej notatki, ale mógł ją mimo to zapisać. Jeśli tak, otworzy ją poniższe łącze. Wersja robocza nadal tu jest.",
+		"check": "Sprawdź ponownie",
+		"back": "Wróć do wersji roboczej"
 	},
 	"files": {
 		"add": "Dodaj załączniki",

@@ -49,6 +49,10 @@
 			"title": "Seite verlassen, bevor die Notiz geöffnet ist?",
 			"body": "Ein Abruf ist schon verbraucht. Wenn du jetzt gehst, ist er verloren."
 		},
+		"copy": {
+			"title": "Die einzige Kopie dieser Notiz verlassen?",
+			"body": "Der Server hat diese Notiz gelöscht, niemand kann sie noch einmal öffnen. Kopiere oder speichere zuerst, was du brauchst."
+		},
 		"stay": "Auf dieser Seite bleiben",
 		"confirm": "Ohne Speichern verlassen"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "Der Speicher dieser Instanz ist fast voll. Versuche es mit einer kleineren Notiz oder später erneut. Dein Entwurf bleibt hier erhalten.",
 			"writes_disabled": "Der Betreiber hat neue Notizen auf dieser Instanz pausiert. Dein Entwurf bleibt hier erhalten; versuche es später erneut.",
 			"unavailable": "Diese Instanz ist vorübergehend nicht verfügbar. Dein Entwurf bleibt hier erhalten; versuche es gleich noch einmal.",
-			"file_name": "„{name}“ ist kein gültiger Name für einen Anhang. Benenne die Datei um und füge sie erneut hinzu.",
+			"file_refused": "Nicht lesbar und deshalb nicht hinzugefügt: {name}. Packe einen Ordner zuerst in eine ZIP-Datei.",
 			"file_unreadable": "„{name}“ konnte nicht gelesen werden. Entferne die Datei und füge sie erneut hinzu.",
 			"too_slow": "Das Hochladen hat länger gedauert, als der Server erlaubt. Dein Entwurf bleibt hier erhalten. Versuche es mit einer kleineren Notiz oder einer schnelleren Verbindung."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Teile verschlüsselte Notizen und Anhänge über einen geheimen Link mit Ablaufdatum.",
 		"password_required": "Gib ein Passwort ein oder schalte den Passwortschutz aus.",
 		"loading_instance": "Limits und Funktionen dieser Instanz werden geladen…",
-		"draft_kept": "Dein Entwurf bleibt in diesem Browser erhalten."
+		"draft_kept": "Dein Entwurf bleibt in diesem Browser erhalten.",
+		"unconfirmed": "Der Server hat diese Notiz nicht bestätigt, sie ist aber möglicherweise trotzdem gespeichert. Dann öffnet der Link unten sie. Dein Entwurf ist noch hier.",
+		"check": "Erneut prüfen",
+		"back": "Zurück zum Entwurf"
 	},
 	"files": {
 		"add": "Anhänge hinzufügen",

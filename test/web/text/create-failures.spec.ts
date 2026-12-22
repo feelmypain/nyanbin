@@ -12,6 +12,62 @@ test('the link appears although the answer to the upload was lost', async ({ pag
   expect(await readsLeft(parseNoteLink(link))).toBe(1)
 })
 
+test('an upload that was cut off is sent once more', async ({ page }) => {
+  await page.route(NOTE, (route) => route.abort(), { times: 1 })
+  const link = await createNoteSuccessfully(page, { text: 'Arrived at the second try.' })
+  expect(await readsLeft(parseNoteLink(link))).toBe(1)
+})
+
+test('a note that the server never confirms keeps its link', async ({ page }) => {
+  const readClipboard = await watchClipboard(page)
+  await page.route(NOTE, async (route) => {
+    if (route.request().method() === 'PUT') await route.fetch()
+    await route.abort()
+  })
+  await page.goto('/')
+  await page.getByTestId('text-field').fill('Stored, as far as anyone knows.')
+  await page.getByTestId('create-button').click()
+  const view = page.getByTestId('create-unconfirmed')
+  await expect(view.getByRole('alert')).toContainText('may have been stored all the same')
+  await expect(view.getByRole('alert')).toBeFocused()
+  const link = await view.getByTestId('share-link').inputValue()
+  await view.getByTestId('copy-link').click()
+  await expect.poll(readClipboard).toBe(link)
+  await about(page).click()
+  await page.getByTestId('leave-dialog').getByRole('button', { name: 'Stay on this page' }).click()
+
+  const check = view.getByRole('button', { name: 'Check again' })
+  await refuse(page, NOTE, 429, 'rate_limited', { 'retry-after': '30' })
+  await check.click()
+  await expect(view.getByRole('alert')).toContainText('Try again in 30 seconds.')
+  await page.unroute(NOTE)
+  await check.click()
+  await expect(page.getByTestId('create-result').getByTestId('share-link')).toHaveValue(link)
+  expect(await readsLeft(parseNoteLink(link))).toBe(1)
+})
+
+test('a note that was never stored leads back to its draft', async ({ page }) => {
+  const draft = page.getByTestId('text-field')
+  const view = page.getByTestId('create-unconfirmed')
+  await page.route(NOTE, (route) => route.abort())
+  await page.goto('/')
+  await draft.fill('Never arrived.')
+  await page.getByTestId('create-button').click()
+  await view.getByRole('button', { name: 'Back to the draft' }).click()
+  await page.getByTestId('leave-confirm').click()
+  await expect(draft).toBeFocused()
+  await expect(draft).toHaveValue('Never arrived.')
+
+  await page.getByTestId('create-button').click()
+  await expect(view).toBeVisible()
+  await page.unroute(NOTE)
+  await view.getByRole('button', { name: 'Check again' }).click()
+  await expect(page.getByRole('alert')).toContainText('could not be created')
+  await expect(draft).toHaveValue('Never arrived.')
+  await page.getByTestId('create-button').click()
+  await expect(page.getByTestId('create-result')).toBeVisible()
+})
+
 test('a refused note keeps its draft and says why', async ({ page }) => {
   const text = 'Still here after every failure.'
   await page.goto('/')

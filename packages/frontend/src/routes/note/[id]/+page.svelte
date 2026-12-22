@@ -27,7 +27,8 @@
 		| { state: 'opening'; note: Note; stage: 'revealing' | 'decrypting' }
 		/** The envelope is here and may be the only copy, but what the visitor has does not open it. */
 		| { state: 'locked'; note: Note; envelope: string }
-		| { state: 'opened'; payload: PrivatePayload; last: boolean }
+		/** `last`: the server has deleted the note, so this is the only copy. */
+		| { state: 'opened'; note: Note; payload: PrivatePayload; last: boolean }
 		/** The reveal failed, and may have been spent all the same. */
 		| { state: 'failed'; note: Note; failure: Failure }
 	let view = $state.raw<View>({ state: 'loading' })
@@ -47,22 +48,20 @@
 	$effect(() => {
 		const target = link
 		untrack(() => {
-			const fetched = (view.state === 'opening' || view.state === 'locked') && view.note.id === target?.id
-			if (!fetched) void load(target)
-			else if (view.state === 'locked') void decrypt(view.note, view.envelope, password)
+			// What a reveal has brought exists nowhere else. It stays for as long as the address
+			// names its note, whatever becomes of the rest of the link.
+			const revealed = view.state === 'opening' || view.state === 'locked' || view.state === 'opened' ? view : undefined
+			if (revealed?.note.id !== page.params.id) void load(target)
+			else if (revealed?.state === 'locked') void decrypt(revealed.note, revealed.envelope, password)
 		})
 	})
 
 	const isLimited = ({ lifecycle }: Note) => lifecycle.maxReads !== undefined
-	// A bare link opens only with the password, and a password note needs it whatever the link
-	// carries. A link-secret note does not: only some v1.4.0 links also had a password, so that
-	// field stays folded away, where password managers do not fill it.
-	const needsPassword = (note: Note) => !link?.secret || note.passwordProtected
 	const isMissing = (cause: unknown) => cause instanceof NyanbinError && cause.code === 'note_not_found'
 
+	// A note that is open says itself what would be lost.
 	$effect(() => {
-		const spent = (view.state === 'opening' || view.state === 'locked') && isLimited(view.note)
-		leaving.guard(spent ? 'opening' : null)
+		if (view.state !== 'opened') leaving.guard((view.state === 'opening' || view.state === 'locked') && isLimited(view.note) ? 'opening' : null)
 	})
 	onDestroy(() => leaving.guard(null))
 
@@ -110,11 +109,16 @@
 		let next: View
 		try {
 			const payload = await decryptPayload(envelope, { id: note.id, secret: link?.secret, password, lifecycle: { expiresAt, maxReads } })
-			next = { state: 'opened', payload, last: remainingReads === 1 }
+			next = { state: 'opened', note, payload, last: remainingReads === 1 }
 		} catch {
 			next = { state: 'locked', note, envelope }
 		}
-		if (view === decrypting) view = next
+		if (view !== decrypting) return
+		view = next
+		if (next.state !== 'opened' || next.last || !isLimited(note)) return
+		// Others can have used the reads that were left when this page was loaded.
+		const gone = await API.info(note.id).then(() => false, isMissing)
+		if (gone && view === next) view = { ...next, last: true }
 	}
 </script>
 <svelte:head><title>{$t('show.page_title')} — {$brandName}</title></svelte:head>
@@ -152,7 +156,7 @@
 			<div><span class="eyebrow">{$t('show.eyebrow')}</span><h1 id="gate-title" {@attach focus}>{$t('show.gate_title')}</h1></div>
 			<span class="cat" aria-hidden="true">/ᐠ - ˕ -マ</span>
 		</header>
-		{#if state === 'locked'}<p class="notice error" role="alert" {@attach focus}>{needsPassword(note) ? $t('show.locked_password') : $t('show.locked_link')}</p>
+		{#if state === 'locked'}<p class="notice error" role="alert" {@attach focus}>{note.passwordProtected ? $t('show.locked_password') : $t('show.locked_link')}</p>
 		{:else if limited}<p class="notice warning">{$t('show.consume_warning')}</p>{/if}
 		<dl data-testid="note-lifecycle">
 			<div><dt>{$t('common.expires')}</dt><dd>{formatExpiry(note.lifecycle.expiresAt, $locale)}</dd></div>
@@ -161,7 +165,8 @@
 		{#if view.state === 'gate' && view.failure}<p class="notice error" role="alert" {@attach focus}>{$t(limited ? 'show.errors.rate_limited' : 'common.rate_limited', { retry: $retryHint(view.failure) })}</p>{/if}
 		<form onsubmit={open}>
 			<fieldset disabled={state === 'opening'}>
-				{#if needsPassword(note)}
+				<!-- Only some v1.4.0 links need a password beside their secret, so for other links that field stays folded away, where password managers do not fill it. -->
+				{#if note.passwordProtected}
 					<TextInput id="show-note-password" data-testid="show-note-password" type="password" autocomplete="current-password" required label={$t('common.password')} help={$t('show.password_required_help')} bind:value={password}/>
 				{:else}
 					<details class="legacy-password">
@@ -175,7 +180,7 @@
 				</Button>
 			</fieldset>
 		</form>
-		<p class="help">{link?.secret ? $t('show.fragment_help') : $t('show.password_shared_help')}</p>
+		<p class="help">{note.passwordProtected && !link?.secret ? $t('show.password_shared_help') : $t('show.fragment_help')}</p>
 	</section>
 {/if}
 <style>.center { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }.gate { max-width: 42rem; margin-inline: auto; padding: var(--space-5); }.gate header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.cat { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }dl { display: grid; grid-template-columns: 1fr 1fr; margin-block: var(--space-4); border-block: 1px solid var(--border); }dl div { padding: var(--space-3); }dt { color: var(--ink-muted); font-size: var(--text-sm); }dd { margin: 0; font-weight: 700; }fieldset { display: grid; gap: var(--space-4); }fieldset > :global(button) { width: 100%; }.legacy-password { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }.legacy-password[open] { padding-bottom: var(--space-4); }.legacy-password summary { min-height: 2.75rem; cursor: pointer; color: var(--ink-soft); font-weight: 700; }.legacy-password[open] summary { margin-bottom: var(--space-3); }.gate > .help { margin-top: var(--space-4); }@media (max-width: 30rem) { .gate { padding: var(--space-4); } .cat { display: none; } dl { grid-template-columns: 1fr; } }</style>

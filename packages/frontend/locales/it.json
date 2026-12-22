@@ -49,6 +49,10 @@
 			"title": "Uscire prima che la nota sia aperta?",
 			"body": "Una visualizzazione è già stata consumata. Se esci ora, va persa."
 		},
+		"copy": {
+			"title": "Lasciare l'unica copia di questa nota?",
+			"body": "Il server ha eliminato questa nota, quindi nessuno potrà più aprirla. Copia o salva prima ciò che ti serve."
+		},
 		"stay": "Rimani su questa pagina",
 		"confirm": "Esci senza salvare"
 	},
@@ -111,7 +115,7 @@
 			"storage_pressure": "Lo spazio di archiviazione di questa istanza è quasi esaurito. Prova con una nota più piccola o riprova più tardi. La bozza resta qui.",
 			"writes_disabled": "Il gestore ha sospeso la creazione di nuove note su questa istanza. La bozza resta qui; riprova più tardi.",
 			"unavailable": "Questa istanza è temporaneamente non disponibile. La bozza resta qui; riprova tra poco.",
-			"file_name": "“{name}” non è un nome valido per un allegato. Rinomina il file e aggiungilo di nuovo.",
+			"file_refused": "Impossibile leggere e quindi aggiungere: {name}. Per inviare una cartella, comprimila prima in un file ZIP.",
 			"file_unreadable": "Impossibile leggere “{name}”. Rimuovi il file e aggiungilo di nuovo.",
 			"too_slow": "Il caricamento ha richiesto più tempo di quanto il server consenta. La bozza resta qui. Prova con una nota più piccola o una connessione più veloce."
 		},
@@ -119,7 +123,10 @@
 		"meta_description": "Condividi note e allegati cifrati tramite un link segreto con scadenza.",
 		"password_required": "Inserisci una password oppure disattiva la protezione con password.",
 		"loading_instance": "Caricamento dei limiti e delle funzionalità di questa istanza…",
-		"draft_kept": "La bozza resta in questo browser."
+		"draft_kept": "La bozza resta in questo browser.",
+		"unconfirmed": "Il server non ha confermato questa nota, ma potrebbe averla salvata comunque. In tal caso il link qui sotto la apre. La bozza è ancora qui.",
+		"check": "Controlla di nuovo",
+		"back": "Torna alla bozza"
 	},
 	"files": {
 		"add": "Aggiungi allegati",

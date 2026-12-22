@@ -1,6 +1,6 @@
 # Nyanbin behind Traefik
 
-This example assumes an existing external Docker network named `proxy`, a TLS entrypoint named `secure`, and a certificate resolver named `le`. Replace `nyanbin.example` before deployment.
+This example expects a running Traefik with an external Docker network named `proxy`, a TLS entrypoint named `secure`, and a certificate resolver named `le`. Replace `nyanbin.example` with your host name.
 
 ```yaml
 networks:
@@ -12,12 +12,15 @@ services:
     image: valkey/valkey:8.1-alpine
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     tmpfs:
-      - /data:size=256m,mode=0700
+      - /data:size=1m,mode=0700
+    read_only: true
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   app:
     image: ${NYANBIN_IMAGE:-nyanbin:latest}
@@ -25,12 +28,14 @@ services:
       NYANBIN_REDIS_URL: redis://valkey:6379/
       # Required: generate once with `openssl rand -hex 32` and keep it.
       NYANBIN_BUCKET_SECRET: ${NYANBIN_BUCKET_SECRET:?set NYANBIN_BUCKET_SECRET to at least 32 random characters}
-      # Set only when the proxy address is stable and trusted.
-      NYANBIN_TRUSTED_PROXY_CIDRS: ""
-      # Per-client writes share a bucket across this many IPv6 prefix bits (/64 by default).
-      NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS: "64"
-      # Global per-operation ceiling holds even when clients rotate addresses.
-      NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS: "600"
+      # Required: the address Traefik has in the network `proxy`, as a /32, and
+      # nothing else. Never a whole network: every address listed here is
+      # believed when it names the visitor in X-Forwarded-For. Without it all
+      # visitors share Traefik's address and one rate-limit bucket.
+      # Read it with
+      # `docker inspect --format '{{ .NetworkSettings.Networks.proxy.IPAddress }}' <traefik-container>`
+      # and check it again whenever the Traefik container is recreated.
+      NYANBIN_TRUSTED_PROXY_CIDRS: ${NYANBIN_TRUSTED_PROXY_CIDRS:?set NYANBIN_TRUSTED_PROXY_CIDRS to the address of Traefik only, for example 172.19.0.2/32}
     depends_on:
       valkey:
         condition: service_healthy
@@ -39,6 +44,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    restart: unless-stopped
     labels:
       - traefik.enable=true
       - traefik.docker.network=proxy
@@ -49,6 +55,18 @@ services:
       - traefik.http.services.nyanbin.loadbalancer.server.port=8000
 ```
 
-Put `NYANBIN_BUCKET_SECRET=<output of openssl rand -hex 32>` in the `.env` file next to the Compose file; the app refuses to start without it. Then start the stack with `docker compose up -d` and confirm that `/api/ready` returns HTTP 200. Valkey is deliberately ephemeral: restarts discard notes. Keep the service off public networks, retain `noeviction`, and size `--maxmemory` for the configured envelope and traffic limits.
+Put the two required values into a `.env` file next to the Compose file:
 
-`NYANBIN_RATE_LIMIT_REQUESTS` limits each normalized client bucket, while `NYANBIN_RATE_LIMIT_GLOBAL_REQUESTS` limits address rotation across the instance; reservation and commit each have their own counters under both ceilings. IPv4 clients are bucketed by address; IPv6 clients are bucketed by `NYANBIN_RATE_LIMIT_IPV6_PREFIX_BITS` (0–128, default 64) so privacy-address rotation within a subnet does not multiply capacity. Choose the IPv6 prefix for the networks serving your users, and size the global ceiling for the instance rather than per replica because counters live in shared Valkey.
+```sh
+NYANBIN_BUCKET_SECRET=<output of openssl rand -hex 32>
+NYANBIN_TRUSTED_PROXY_CIDRS=<address of Traefik>/32
+```
+
+Then run `docker compose up -d` and check that `https://nyanbin.example/api/ready` answers with HTTP 200. Traefik forwards nothing until the container's first health check has passed, which can take half a minute.
+
+Two settings belong to Traefik itself:
+
+- The app closes a connection that is idle for 30 seconds, and Traefik keeps idle ones for 90. Set `serversTransport.forwardingTimeouts.idleConnTimeout` to `25s` in Traefik's static configuration, so that no request meets a connection that is just closing.
+- If a CDN or another proxy stands in front of Traefik, list its addresses in the entrypoint's `forwardedHeaders.trustedIPs` and in `NYANBIN_TRUSTED_PROXY_CIDRS` too. Otherwise that proxy counts as the visitor.
+
+The [README](../../README.md#configuration) explains every other setting.

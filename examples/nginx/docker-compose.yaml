@@ -1,9 +1,17 @@
+# Nyanbin behind nginx. Build the image first (`docker build --tag nyanbin:latest .` in the
+# repository root), and put the two required values below into a .env file next to this file.
+#
+# As it stands, nginx speaks plain HTTP. Browsers encrypt only over HTTPS or on localhost, so a
+# public instance needs the HTTPS variant:
+#   1. Write your host name into nginx-tls.conf.
+#   2. Mount nginx-tls.conf instead of nginx-plain.conf under `proxy`.
+#   3. Uncomment port 443 and both `secrets` parts, and set the paths of your certificate and key.
 services:
   valkey:
     image: valkey/valkey:8.1-alpine
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     tmpfs:
-      - /data:size=256m,mode=0700
+      - /data:size=1m,mode=0700
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -12,6 +20,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   app:
     image: ${NYANBIN_IMAGE:-nyanbin:latest}
@@ -42,18 +51,27 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   proxy:
-    image: nginx:1.29-alpine
+    image: nginx:stable-alpine
     depends_on:
       app:
         condition: service_healthy
     volumes:
       - ./nginx-plain.conf:/etc/nginx/conf.d/default.conf:ro
-      # Or mount nginx-tls.conf after configuring certificates.
     ports:
       - "80:80"
+      # - "443:443"
+    # secrets: [nyanbin_fullchain, nyanbin_privkey]
     read_only: true
     tmpfs:
       - /var/cache/nginx
       - /var/run
+    restart: unless-stopped
+
+# secrets:
+#   nyanbin_fullchain:
+#     file: ./fullchain.pem
+#   nyanbin_privkey:
+#     file: ./privkey.pem

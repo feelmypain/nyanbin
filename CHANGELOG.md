@@ -89,7 +89,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Server: the binary is 2 MB smaller.
 - Server: `/api/openapi.json` is no longer compressed, so it takes 46 kB instead of 7 kB. A proxy can still compress it. The document names the instance that it comes from as its server, and describes `maxReads: null` in a commit, which has always been accepted.
 - Web: the build holds each font once, as WOFF2, and shrinks from 4.9 MB to 2.8 MB. No browser that can run the app needs the WOFF copies.
-- Web: two builds of the same source are the same, byte for byte, so you can compare the files that a server sends with a build of your own. The time of the build used to be in the script, which also made every build a new download.
+- Web: two builds of the same source are the same, byte for byte, whether they are made on Windows or on Linux. Only one byte of each `.gz` copy names the system. So you can compare the files that a server sends with a build of your own. The time of the build used to be in the script, which also made every build a new download.
 - Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
 - Web and CLI: an attachment whose name Nyanbin does not accept, such as `.env`, is sent under a similar one, `_env`, instead of refused.
 - CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.
@@ -98,7 +98,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: a note over the server's size limit is refused before its files are read or anything is uploaded. The error names the size, the limit and the largest part.
 - CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use.
 - CLI: in a terminal, `create` warns about a password with a line break inside, which the web app's password field cannot enter.
-- CLI: the package is 38 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
+- CLI: the package is 39 kB instead of 92 kB. Of inquirer, only the checkbox prompt is left.
 - Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`. The runbook says what helps when the store is nearly full: a lower `NYANBIN_MAX_EXPIRES_IN` does nothing for notes that are already stored.
 - Examples: nginx no longer logs the addresses of visitors beside the notes they created or opened, neither in its access log nor in its error log. HTTPS takes three small edits. The Traefik example requires `NYANBIN_TRUSTED_PROXY_CIDRS`, without which all visitors shared one set of rate limits.
 - CI: the CLI is also tested on Windows and on Node.js 22. A release runs all checks before it publishes anything, compares the tag with both versions, and marks a tag with a hyphen as a pre-release.

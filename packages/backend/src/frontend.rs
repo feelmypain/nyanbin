@@ -7,7 +7,7 @@ use axum::{
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
         header::{
             ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG,
-            IF_NONE_MATCH, VARY,
+            IF_NONE_MATCH, LOCATION, VARY,
         },
     },
     response::{IntoResponse, Response},
@@ -40,6 +40,14 @@ struct File {
     content_type: &'static str,
     cache_control: &'static str,
     etag: HeaderValue,
+}
+
+/// What an address leads to.
+enum Found<'a> {
+    File(&'a File),
+    /// The page of a folder, but without the slash at the end that its
+    /// relative links need.
+    Folder,
 }
 
 impl Frontend {
@@ -94,28 +102,44 @@ impl Frontend {
             return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, "GET, HEAD")]).into_response();
         }
         match self.find(path) {
-            Some(file) => file.respond(headers),
+            Some(Found::File(file)) => file.respond(headers),
+            Some(Found::Folder) => {
+                // Relative, so that it cannot lead to another host.
+                let name = path.rsplit('/').next().unwrap_or_default();
+                let location = [(LOCATION, format!("./{name}/"))];
+                (StatusCode::TEMPORARY_REDIRECT, location).into_response()
+            }
             None => StatusCode::NOT_FOUND.into_response(),
         }
     }
 
     /// The file itself, then the prerendered page (`/docs/api` is stored as
-    /// `/docs/api.html`), then the shell, so that the app's own routes open
-    /// instead of giving a 404.
-    fn find(&self, path: &str) -> Option<&File> {
+    /// `/docs/api.html`), then the page of a folder that the operator has
+    /// added (`/legal/` is stored as `/legal/index.html`), then the shell, so
+    /// that the app's own routes open instead of giving a 404.
+    fn find(&self, path: &str) -> Option<Found<'_>> {
         // One file has many addresses: `/logo.png`, `/%6Cogo.png`, `//logo.png`.
-        let path = percent_decode_str(path).decode_utf8_lossy();
-        let segments = path.split('/').filter(|segment| !segment.is_empty());
+        let decoded = percent_decode_str(path).decode_utf8_lossy();
+        let segments = decoded.split('/').filter(|segment| !segment.is_empty());
         let path: String = segments.flat_map(|segment| ["/", segment]).collect();
-        let exact = self.files.get(&path);
+        let file = |path: &str| self.files.get(path).map(Found::File);
+        let exact = file(&path);
         // A missing build file is a real 404: the shell would hand HTML to a
         // script, style, or font request.
         if exact.is_some() || path.starts_with("/_app/") {
             return exact;
         }
-        self.files
-            .get(&format!("{path}.html"))
-            .or_else(|| self.files.get(SHELL))
+        let folder = || {
+            let page = file(&format!("{path}/index.html"))?;
+            Some(if decoded.ends_with('/') {
+                page
+            } else {
+                Found::Folder
+            })
+        };
+        file(&format!("{path}.html"))
+            .or_else(folder)
+            .or_else(|| file(SHELL))
     }
 }
 
@@ -266,6 +290,14 @@ mod tests {
         frontend.respond(&Method::GET, path, &headers)
     }
 
+    fn found<'a>(frontend: &'a Frontend, path: &str) -> &'a [u8] {
+        match frontend.find(path) {
+            Some(Found::File(file)) => &file.plain,
+            Some(Found::Folder) => b"a slash is missing",
+            None => b"nothing",
+        }
+    }
+
     fn header(response: &Response, name: HeaderName) -> &str {
         response
             .headers()
@@ -278,6 +310,8 @@ mod tests {
         let app = frontend(&[
             ("/index.html", "shell"),
             ("/docs/api.html", "docs"),
+            ("/legal/index.html", "legal"),
+            ("/legal/terms.css", "style"),
             ("/robots.txt", "robots"),
             ("/größe a+b.png", "logo"),
             ("/_app/immutable/a.js", "script"),
@@ -292,19 +326,38 @@ mod tests {
             ("/../../etc/passwd", "shell"),
             ("/docs/api", "docs"),
             ("/docs/api/", "docs"),
+            ("/legal/", "legal"),
+            ("/legal", "a slash is missing"),
+            ("/legal/index.html", "legal"),
+            ("/legal/terms.css", "style"),
+            ("/legal/other", "shell"),
             ("/robots.txt", "robots"),
             ("/r%6fbots.txt", "robots"),
             ("//robots.txt", "robots"),
             ("/gr%c3%b6%C3%9fe%20a+b.png", "logo"),
             ("/%ff", "shell"),
             ("/_app/immutable/a.js", "script"),
+            ("/_app/immutable/old.js", "nothing"),
+            ("/%5Fapp/immutable/old.js", "nothing"),
         ] {
-            assert_eq!(app.find(path).unwrap().plain, expected, "{path}");
+            assert_eq!(found(&app, path), expected.as_bytes(), "{path}");
         }
-        assert!(app.find("/_app/immutable/old.js").is_none());
-        assert!(app.find("/%5Fapp/immutable/old.js").is_none());
-        assert!(frontend(&[]).find("/").is_none());
+        assert_eq!(found(&frontend(&[]), "/"), b"nothing");
         assert!(app.has_shell() && !frontend(&[]).has_shell());
+    }
+
+    #[test]
+    fn a_folder_without_its_slash_is_sent_to_the_one_with_it() {
+        let app = frontend(&[("/legal/eu/index.html", "legal")]);
+        for (path, location) in [
+            ("/legal/eu", "./eu/"),
+            ("/legal/%65u", "./%65u/"),
+            ("//legal//eu", "./eu/"),
+        ] {
+            let response = get(&app, path, &[]);
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
+            assert_eq!(header(&response, LOCATION), location, "{path}");
+        }
     }
 
     #[test]

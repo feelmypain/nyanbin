@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { UnconfirmedNoteError } from 'nyanbin/shared'
 	import { Action } from '$lib/action.svelte'
-	import { retryHint, type Failure } from '$lib/failure.svelte'
+	import { refusal, retryHint, type Failure } from '$lib/failure.svelte'
 	import { t } from '$lib/i18n'
 	import { focus } from '$lib/utils'
 	import CopyButton from './CopyButton.svelte'
@@ -24,7 +24,7 @@
 
 	function explain(failure: Failure): string {
 		if (failure.status === 429) return $t('common.rate_limited', { retry: $retryHint(failure) })
-		return $t(failure.status ? 'create.errors.unavailable' : 'create.errors.network')
+		return $t(refusal(failure) ?? 'common.instance_unavailable')
 	}
 </script>
 <section class="panel" data-testid="create-unconfirmed">

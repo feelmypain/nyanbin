@@ -3,7 +3,7 @@
 	import { onDestroy, tick } from 'svelte'
 	import { afterNavigate } from '$app/navigation'
 	import { clearDraft, draft } from '$lib/draft.svelte'
-	import { Failure, retryHint } from '$lib/failure.svelte'
+	import { Failure, refusal, retryHint } from '$lib/failure.svelte'
 	import { FileProblem, addFiles, isReadable, mimeType, readFile } from '$lib/files'
 	import { locale, t } from '$lib/i18n'
 	import { leaving, type Loss } from '$lib/leaving.svelte'
@@ -82,7 +82,7 @@
 	$effect(() => {
 		if (composer.state === 'sealed') clearDraft()
 	})
-	// The logo leads to a new note, from this page as well.
+	// The logo leads to a new note, from this page as well. One that is being created goes on, and can still be lost.
 	afterNavigate(() => {
 		if (composer.state === 'sealing') leaving.guard(LOSSES.sealing)
 		else composer = { state: 'editing' }
@@ -168,22 +168,8 @@
 		return failure
 	}
 
-	const EXPLANATIONS: Record<string, MessageKey> = {
-		NETWORK_ERROR: 'create.errors.network',
-		reservation_not_found: 'create.errors.too_slow',
-		writes_disabled: 'create.errors.writes_disabled',
-		413: 'create.errors.too_large',
-		429: 'create.errors.rate_limited',
-		502: 'create.errors.unavailable',
-		503: 'create.errors.unavailable',
-		504: 'create.errors.unavailable',
-		507: 'create.errors.storage_pressure',
-	}
 	function explain(problem: Problem): string {
-		if (problem instanceof Failure) {
-			const { code = '', status = 0 } = problem
-			return $t(EXPLANATIONS[code] ?? EXPLANATIONS[status] ?? 'create.errors.failed', { retry: $retryHint(problem) })
-		}
+		if (problem instanceof Failure) return $t(refusal(problem) ?? 'create.errors.failed', { retry: $retryHint(problem) })
 		if (problem instanceof FileProblem) {
 			const attached = problem.files.some((file) => draft.files.includes(file))
 			return $t(attached ? 'create.errors.file_unreadable' : 'create.errors.file_refused', { name: problem.files.map(({ name }) => escapeTerminalLine(name)).join(', ') })

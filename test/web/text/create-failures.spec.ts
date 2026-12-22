@@ -67,7 +67,16 @@ test('a note that the server never confirms keeps its link', async ({ page }) =>
 })
 
 test('a note that never arrived is sent again by checking', async ({ page }) => {
-  const { link, check } = await createUnconfirmed(page, 'Arrived in the end.', { arrives: false })
+  const { view, link, check } = await createUnconfirmed(page, 'Arrived in the end.', { arrives: false })
+  for (const [message, ...error] of [
+    [/larger than this instance allows/, 413, 'payload_too_large'],
+    [/^This Nyanbin instance is unavailable\.$/, 403, ''],
+  ] as [RegExp, ...Parameters<typeof refusal>][]) {
+    await page.unroute(NOTE)
+    await page.route(NOTE, (route) => (route.request().method() === 'PUT' ? route.fulfill(refusal(...error)) : route.fallback()))
+    await check.click()
+    await expect(view.getByRole('alert').last()).toHaveText(message)
+  }
   await page.unroute(NOTE)
   await check.click()
   await expect(page.getByTestId('create-result').getByTestId('share-link')).toHaveValue(link)
@@ -177,6 +186,10 @@ test('leaving asks first while the note is being created', async ({ page }) => {
   const dialog = page.getByTestId('leave-dialog')
   await expect(dialog).toContainText('Leave before the link is ready?')
   await dialog.getByRole('button', { name: 'Stay on this page' }).click()
+  // The logo leads to this page, where the note goes on. So there still is something to lose.
+  await home(page).click()
+  await page.getByTestId('leave-confirm').click()
+  await expect(dialog).toBeHidden()
   await about(page).click()
   await expect(dialog).toBeVisible()
   // Now the link is there to be seen, and leaving would lose something else.
@@ -186,10 +199,6 @@ test('leaving asks first while the note is being created', async ({ page }) => {
 })
 
 test('a draft survives a look at another page', async ({ page }) => {
-  // The logo leads to this page, where the note goes on. So there still is something to lose.
-  await home(page).click()
-  await page.getByTestId('leave-confirm').click()
-  await expect(dialog).toBeHidden()
   await page.goto('/')
   await page.getByTestId('text-field').fill('Half a thought')
   await page.getByTestId('format-markdown').check()

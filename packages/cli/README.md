@@ -78,12 +78,14 @@ A request fails when the server is silent for 120 seconds, not when a transfer t
 
 ## Windows PowerShell 5.1
 
-The PowerShell that comes with Windows changes text on its way to a program and back, and Nyanbin cannot notice. These two lines keep every character:
+The PowerShell that comes with Windows changes text on its way to a program and back, and Nyanbin cannot notice. These two lines keep every character of a text that goes through a pipe, although PowerShell still adds a line ending to it:
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 ```
+
+They do not help with arguments. A double quote inside one is lost, so `nyanbin create text '{"a": 1}'` stores `{a: 1}`, and a password with a double quote becomes a different one. Pipe such a text or password instead, with `create text -` or `--password-stdin`.
 
 With `$ErrorActionPreference = 'Stop'` and a redirected standard error, such as `2>$null` or a background job, PowerShell 5.1 ends the script at the first line that a program writes there, even if the program succeeds. In `$text = nyanbin open URL 2>$null`, `$text` then stays empty although the note was revealed. Leave standard error alone, or set `$ErrorActionPreference = 'Continue'` for this command, and check `$LASTEXITCODE`.
 

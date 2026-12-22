@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import {
+  admin,
   commitNote,
   expectError,
   FULL_SERVER,
@@ -17,8 +18,20 @@ test.describe.configure({ mode: 'serial' })
 
 const BALLAST = 'nyanbin:full:ballast'
 const store = (...args: string[]) => inContainer('valkey-tiny', 'valkey-cli', '--raw', ...args)
+const reserve = () => request(FULL_SERVER, 'POST', 'notes/reserve', { expiresIn: 60 })
 const expectUnavailable = (response: Response) => expectError(response, 503, 'storage_unavailable')
 let limit: string | undefined
+
+/** Runs `steps` while the store holds more than it may. */
+async function whileFull(steps: () => Promise<void>): Promise<void> {
+  // Valkey looks at its memory before a command and not after it, so one command can go far over the limit.
+  await store('SETRANGE', BALLAST, `${limit}`, 'x')
+  try {
+    await steps()
+  } finally {
+    await store('DEL', BALLAST)
+  }
+}
 
 test.beforeAll(async () => {
   ;[, limit] = (await store('CONFIG', 'GET', 'maxmemory')).split('\n')
@@ -37,10 +50,8 @@ test('a full store takes nothing new, but notes in it can still be read and dele
   const unshortened = await storeNote(FULL_SERVER, { password: 'nyan' })
   const waiting = await reserveNote(FULL_SERVER)
 
-  // Valkey looks at its memory before a command and not after it, so one command can go far over the limit.
-  await store('SETRANGE', BALLAST, `${limit}`, 'x')
-  try {
-    await expectUnavailable(await request(FULL_SERVER, 'POST', 'notes/reserve', { expiresIn: 60 }))
+  await whileFull(async () => {
+    await expectUnavailable(await reserve())
     await expectUnavailable(await commitNote(FULL_SERVER, waiting))
     await expectUnavailable(await shorten(FULL_SERVER, unshortened))
 
@@ -55,10 +66,22 @@ test('a full store takes nothing new, but notes in it can still be read and dele
     for (const { id, deleteToken } of [unlimited, shortened, unshortened]) {
       expect((await request(FULL_SERVER, 'DELETE', `notes/${id}`, { deleteToken })).status).toBe(204)
     }
-  } finally {
-    await store('DEL', BALLAST)
-  }
+  })
   expect((await commitNote(FULL_SERVER, waiting)).status).toBe(201)
+})
+
+test('the operator can still act on a full store', async () => {
+  const { id } = await storeNote(FULL_SERVER)
+  const bucket = 'f'.repeat(32)
+  await whileFull(async () => {
+    expect(await admin('full', 'switch', 'writes_off', 'on')).toBe('switch writes_off=on')
+    await expectError(await reserve(), 503, 'writes_disabled')
+    expect(await admin('full', 'switch', 'writes_off', 'off')).toBe('switch writes_off=off')
+    expect(await admin('full', 'block', bucket)).toBe(`block ${bucket}=on ttl=3600`)
+    expect(await admin('full', 'unblock', bucket)).toBe(`block ${bucket}=off`)
+    expect(await admin('full', 'resync')).toMatch(/^storage bytes=\d+ notes=\d+$/)
+    expect(await admin('full', 'revoke', id, '--yes')).toBe(`revoke ${id}=deleted`)
+  })
 })
 
 test('while the store does not answer, the server is alive but not ready, and refuses everything else', async () => {
@@ -68,7 +91,7 @@ test('while the store does not answer, the server is alive but not ready, and re
     request(FULL_SERVER, 'GET', 'live'),
     request(FULL_SERVER, 'GET', 'ready'),
     request(FULL_SERVER, 'GET', UNKNOWN_NOTE),
-    request(FULL_SERVER, 'POST', 'notes/reserve', { expiresIn: 60 }),
+    reserve(),
   ])
   expect(live.status).toBe(200)
   for (const response of others) await expectUnavailable(response)

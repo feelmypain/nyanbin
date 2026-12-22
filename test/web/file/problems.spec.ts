@@ -56,34 +56,15 @@ test('a folder that is found out while the note is being created is left out as 
   await expect(page.getByRole('alert')).toContainText('left out: folder.')
 })
 
-test('a file gets a name that every system takes', async ({ page }) => {
+test('files get names and types that every reader takes, and a taken name gets a number', async ({ page }) => {
   await page.goto('/')
-  await page.getByTestId('file-upload').setInputFiles([text('.env'), text('aux.txt')])
+  await page.getByTestId('file-upload').setInputFiles([text('.env', 'strange'), text('aux.txt', 'text/plain; charset=utf-8'), text('notes.txt')])
+  await page.getByTestId('file-upload').setInputFiles(text('notes.txt'))
   await page.getByTestId('create-button').click()
   await reveal(page, await page.getByTestId('share-link').inputValue())
   const files = page.getByTestId('revealed-files').getByRole('listitem')
-  await expect(files.nth(0)).toContainText('_env')
-  await expect(files.nth(1)).toContainText('_aux.txt')
-})
-
-test('a second attachment with a taken name gets a numbered one', async ({ page }) => {
-  await page.goto('/')
-  for (const name of ['notes.txt', 'notes.txt']) await page.getByTestId('file-upload').setInputFiles(text(name))
-  await page.getByTestId('create-button').click()
-  await reveal(page, await page.getByTestId('share-link').inputValue())
-  const files = page.getByTestId('revealed-files').getByRole('listitem')
-  await expect(files.nth(0)).toContainText('notes.txt')
-  await expect(files.nth(1)).toContainText('notes-2.txt')
-})
-
-test('a file type that the envelope does not take does not stop the note', async ({ page }) => {
-  await page.goto('/')
-  await page.getByTestId('file-upload').setInputFiles([text('a.txt', 'text/plain; charset=utf-8'), text('b.bin', 'strange')])
-  await page.getByTestId('create-button').click()
-  await reveal(page, await page.getByTestId('share-link').inputValue())
-  const files = page.getByTestId('revealed-files').getByRole('listitem')
-  await expect(files.nth(0)).toContainText('text/plain')
-  await expect(files.nth(1)).toContainText('application/octet-stream')
+  await expect(files).toContainText(['_env', '_aux.txt', 'notes.txt', 'notes-2.txt'])
+  await expect(files).toContainText(['application/octet-stream', 'text/plain', 'text/plain', 'text/plain'])
 })
 
 test('a file dropped anywhere on the page becomes an attachment', async ({ page }) => {

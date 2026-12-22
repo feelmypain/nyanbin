@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { getFileChecksum } from './files'
 import {
   createAPI,
   encryptPayload,
@@ -219,15 +218,6 @@ export async function checkLinkForText(
 ): Promise<void> {
   await reveal(page, options.link, options.password)
   await expect(page.getByTestId('result')).toContainText(options.text)
-}
-
-/** Downloads a file of a revealed note, and compares it with the original. */
-export async function checkDownload(page: Page, index: number, original: string): Promise<void> {
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByTestId(`download-file-${index}`).click(),
-  ])
-  expect(await getFileChecksum(await download.path())).toBe(await getFileChecksum(original))
 }
 
 export function parseNoteLink(link: string): { id: string } {

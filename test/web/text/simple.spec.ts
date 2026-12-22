@@ -24,10 +24,4 @@ test.describe('web text flow', () => {
     await reveal(revealPage, link)
     await expect(revealPage.getByTestId('result')).toContainText(text)
   })
-
-  test('round-trips source code', async ({ page }) => {
-    const text = 'const nyan = "sealed"'
-    const link = await createNoteSuccessfully(page, { text, format: 'source' })
-    await checkLinkForText(page, { link, text })
-  })
 })

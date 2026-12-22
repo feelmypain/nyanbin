@@ -4,6 +4,75 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **The CLI refuses arguments it has no use for.** `nyanbin create text meet at 10` used to send only `meet`, and `nyanbin delete URL1 URL2` deleted only the first note. Both now fail. Put quotes around a text that contains spaces.
+- **`nyanbin create` can print its two lines and still exit with 1.** It does so when nobody can say whether the server stored the note. A script should check the exit status as well as the output.
+- **The CLI package contains ES modules only.** The command is `dist/cli.js`; `dist/cli.cjs` and the other CommonJS files are gone. `require('nyanbin')` works from Node.js 22.12 on.
+- **`timeoutMs` of `createAPI` limits the server's silence, not the length of a request.** An upload gets time for its size on top, counted at 64 kbit/s.
+
+### Added
+
+- CLI: `open` and `delete` take the short links of the web app (`/s/123456`), and ignore a query string that a chat or mail program added to a link.
+- CLI: `create text -` reads the text from standard input, exactly as it arrives.
+- CLI: `--max-reads 0` and `--max-reads unlimited` create a note that ends only when it expires.
+- CLI: `create` says on standard error when the note expires and how often it can be revealed.
+- Client library: `sealNote` creates a note in one call. If nobody can say whether the server stored it, it throws an `UnconfirmedNoteError` that carries the link and the delete token.
+- Client library: `createAPI` takes a `signal` that ends its requests.
+- Web: unknown addresses have a page of their own, in the visitor's language.
+
+### Fixed
+
+- Web: a mistyped password or a damaged link no longer costs the note. The encrypted copy stays in the tab, and the password or the link can be entered again.
+- Web: a complete link pasted into a tab that shows the same note without its secret is taken in. It used to be ignored, and revealing then burned the note.
+- Web: a password edited while its reveal was running replaced the one that had been submitted.
+- Web and CLI: when the server's answer to an upload got lost, the note was stored and its link was gone. The client now asks whether the note is there. If that stays unknown, it shows the link together with the error.
+- Web: a page without HTTPS cannot decrypt, and says so before the reveal instead of after it.
+- Web: leaving asks first while a note is being created or revealed, while the last copy of a note is on screen, and before "Create another note" drops a link that was never copied. A draft survives a look at another page.
+- Web: the skip link moved the address from the note's secret to `#main`.
+- Web: a note counts as gone only when the server says so. Any 404, such as one from a proxy, used to end the page for good.
+- Web: a note without a reveal limit no longer claims that a reveal was used up.
+- Web: an attachment that cannot be read or sent is refused when it is added, by name and with the reason, instead of when the note is created.
+- Web: text pasted from an office program is taken as text, not as a picture of it, and a picture can be pasted with no field in focus.
+- Web: a short-link lookup no longer takes over the page after the visitor has moved on. It says when to try again, and when short links are paused.
+- Web: a failed revocation says so and can be repeated, and one whose answer got lost is settled by asking again. The result page notices when its note is gone.
+- Web: a language file that failed to load once can be loaded again. Browsers in Hong Kong and Macau get traditional Chinese.
+- Web: if the server's limits were lowered while the page was open, the form takes the new ones and says so. Expiry labels are exact, and the server's maximum is among the choices.
+- Web: "not configured" on the imprint page needs the server to say so. Error messages go away with their cause and follow the language.
+- Web: Markdown shows a code fence that is written on one line. It used to hide it.
+- Web: every outcome is announced to screen readers and takes the focus. The text formats can be chosen with the arrow keys, and Firefox no longer shows SvelteKit's hidden page announcement.
+- Web: the theme menu and the footer stay inside the window at every width.
+- CLI: `create` lost the link of a stored note when Ctrl-C ended the upload. It now prints the link and the delete token whenever the note may exist.
+- CLI: `create` reported success when standard output could not be written, and the link was gone. It now prints both lines on standard error and exits with 1.
+- CLI: `open URL --all | head` crashed on a long note, and the attachments were lost. They are now saved whatever happens to standard output.
+- CLI and web: a note that took longer than 120 seconds to arrive was cut off after its read had been used.
+- CLI: `open` spent a read on a link without its secret if any password was passed with it.
+- CLI: when the answer to a reveal gets lost, the error says that the read may have been used.
+- CLI: a piped password that was not valid UTF-8 was silently turned into a different one. It is now refused before anything is sent.
+- CLI: a file that was written only in part stayed under its real name. It is now removed.
+- CLI and web: any 2xx answer counted as a deletion. Only `204` does now.
+- CLI: the error for a text that starts with a dash repeated the whole text, even a private key. It now only says that `--` goes before it.
+- CLI: notes with Windows line endings showed `\u{000d}` at the end of every line.
+- CLI: on Linux and macOS, a named pipe passed as an attachment is refused before it is opened. Opening one waits for its writer.
+- Client library: a server that offers a text format the client does not know no longer makes `status()` fail. A request without a server outside a browser says so instead of reporting a failed connection. Invalid arguments of `reserve` are reported as `INVALID_LIFECYCLE`.
+
+### Changed
+
+- Notes with a link secret are sealed and opened about 350 times faster, in 0.2 ms instead of 70 ms for a short text. Their secret is random, so running 600,000 PBKDF2 iterations over an empty password beside it added time and no strength. Every such note now has the same salt, whose PBKDF2 output is built in. The key follows the same rule as before: older clients open new notes, and this one opens old notes. Notes with a password keep the full cost.
+- Web: a first visit is usable about 30% sooner. Measured with a 150 ms round trip and 1.6 Mbit/s, the form took 936 ms instead of 1,386 ms, and a note 952 ms instead of 1,355 ms. The app is one script and one style sheet instead of about thirty small files, nothing waits for the theme script, and the status and the language file are asked for at the same time. The script is half as large as before.
+- Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
+- CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.
+- CLI: a file that cannot be saved in the current directory goes to a new directory under the system's temporary directory, and its `Saved:` line says where.
+- CLI: the question which attachments to save says that the note is already revealed. Leaving it with Ctrl-C or Ctrl-D saves all of them, and choosing none is no error.
+- CLI: a note over the server's size limit is refused before its files are read or anything is uploaded. The error names the size, the limit and the largest part.
+- CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use. A file name that is not portable is shown with the rule it breaks.
+- CLI: `create` warns about a password with a line break inside, which the web app's password field cannot enter.
+- CLI: the package is 35 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
+
+### Removed
+
+- Client library: `parseNoteLink` and its type `NyanbinLink`. `parseNoteReference` reads the same links, and short links too.
+
 ## [1.7.2] - 2026-12-04
 
 ### Changed

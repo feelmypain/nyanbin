@@ -5,11 +5,14 @@ type Answer = { status: number; code?: string; reused: boolean }
 
 // Sends requests one after another over a single connection, as browsers and proxies do. A server
 // that answers a request before it has read it all breaks the connection, and the next call fails.
-export async function overOneConnection(server: string, calls: Call[]): Promise<Answer[]> {
+export async function overOneConnection(server: string, calls: Call[], client?: string): Promise<Answer[]> {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
   const send = ({ method, path, body }: Call) =>
     new Promise<Answer>((resolve, reject) => {
-      const headers = body === undefined ? {} : { 'content-type': 'application/json', 'content-length': body.length }
+      const headers = {
+        ...(client ? { 'x-forwarded-for': client } : {}),
+        ...(body === undefined ? {} : { 'content-type': 'application/json', 'content-length': body.length }),
+      }
       const request = http.request(`${server}${path}`, { agent, method, headers }, (response) => {
         let text = ''
         response.setEncoding('utf8')

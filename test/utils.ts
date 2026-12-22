@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { getFileChecksum } from './files'
 import {
   createAPI,
-  decodeBase64Url,
   encryptPayload,
   generateSecret,
   hashDeleteToken,
@@ -19,6 +19,11 @@ const exec = promisify(execFile)
 export const SERVER = process.env.NYANBIN_E2E_URL ?? 'http://127.0.0.1:3000'
 export const OPS_SERVER = process.env.NYANBIN_E2E_OPS_URL ?? 'http://127.0.0.1:3001'
 export const PRESSURE_SERVER = process.env.NYANBIN_E2E_PRESSURE_URL ?? 'http://127.0.0.1:3002'
+const ERROR_CODES: string[] =
+  JSON.parse(readFileSync('packages/backend/openapi.json', 'utf8')).components.schemas.Error.properties.code.enum
+
+/** The path of a note that nobody has stored. */
+export const UNKNOWN_NOTE = `notes/${'0'.repeat(32)}`
 
 /** Skips a spec on another deployment, which has no side servers and keeps its store to itself. */
 const needsTestStack = () =>
@@ -46,58 +51,87 @@ export async function waitReady(server: string): Promise<void> {
     .toBe(200)
 }
 
+/** Sends a request to the API, with a body as JSON. `client` is the address that a proxy names as its sender. */
+export async function request(
+  server: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  client?: string,
+): Promise<Response> {
+  const response = await fetch(`${server}/api/${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(client ? { 'x-forwarded-for': client } : {}) },
+    body: JSON.stringify(body),
+  })
+  // No cache may keep what the API answers: a reveal is only good once.
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  return response
+}
+
+/** An error is a status, a code from the list in the API document, and a message, with nothing beside them. */
+export async function expectError(response: Response, status: number, code: string): Promise<unknown> {
+  const body = await response.json().catch(() => undefined)
+  expect({ status: response.status, body }).toEqual({ status, body: { code, message: expect.any(String) } })
+  expect(ERROR_CODES).toContain(code)
+  return body
+}
+
 export type ApiReservation = {
   id: string
   deleteToken: string
   lifecycle: { expiresAt: number; maxReads?: number }
 }
 
+type NoteOptions = { expiresIn?: number; maxReads?: number; textBytes?: number; password?: string; client?: string }
+
 export async function reserveNote(
   server: string,
-  options: { expiresIn?: number; maxReads?: number } = {},
+  { expiresIn = 3600, maxReads = 5, client }: NoteOptions = {},
 ): Promise<ApiReservation> {
-  const response = await fetch(`${server}/api/notes/reserve`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ expiresIn: options.expiresIn ?? 3600, maxReads: options.maxReads ?? 5 }),
-  })
+  const response = await request(server, 'POST', 'notes/reserve', { expiresIn, maxReads }, client)
   expect(response.status).toBe(201)
-  return (await response.json()) as ApiReservation
+  return response.json()
 }
 
-// Commits a locally encrypted envelope for a reservation and returns the raw response so
-// callers can assert quota/pressure statuses. `textBytes` pads the plaintext, so the decoded
-// envelope lands within a few hundred bytes above it; the exact decoded size is returned.
+/** What a client commits for a reservation. The envelope is a few hundred bytes larger than the text. */
+export async function commitBody(
+  { id, deleteToken, lifecycle }: ApiReservation,
+  { textBytes = 64, password }: NoteOptions = {},
+) {
+  const payload: PrivatePayload = { kind: 'text', format: 'plain', text: 'n'.repeat(textBytes), files: [] }
+  return {
+    protocol: PROTOCOL_VERSION,
+    envelope: await encryptPayload(payload, { id, lifecycle, secret: generateSecret(), password }),
+    lifecycle,
+    deleteTokenHash: await hashDeleteToken(deleteToken),
+    ...(password ? { passwordProtected: true } : {}),
+  }
+}
+
 export async function commitNote(
   server: string,
   reservation: ApiReservation,
-  options: { textBytes?: number; password?: string } = {},
-): Promise<{ response: Response; envelopeBytes: number; requestBody: string }> {
-  const payload: PrivatePayload = {
-    kind: 'text',
-    format: 'plain',
-    text: 'n'.repeat(options.textBytes ?? 64),
-    files: [],
-  }
-  const envelope = await encryptPayload(payload, {
-    id: reservation.id,
-    lifecycle: reservation.lifecycle,
-    secret: generateSecret(),
-    ...(options.password === undefined ? {} : { password: options.password }),
-  })
-  const requestBody = JSON.stringify({
-    protocol: PROTOCOL_VERSION,
-    envelope,
-    lifecycle: reservation.lifecycle,
-    deleteTokenHash: await hashDeleteToken(reservation.deleteToken),
-    ...(options.password === undefined ? {} : { passwordProtected: true }),
-  })
-  const response = await fetch(`${server}/api/notes/${reservation.id}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: requestBody,
-  })
-  return { response, envelopeBytes: decodeBase64Url(envelope).length, requestBody }
+  options: NoteOptions = {},
+): Promise<Response> {
+  return request(server, 'PUT', `notes/${reservation.id}`, await commitBody(reservation, options), options.client)
+}
+
+/** Reserves and commits a note. */
+export async function storeNote(
+  server: string,
+  options: NoteOptions = {},
+): Promise<ApiReservation & { envelope: string }> {
+  const reservation = await reserveNote(server, options)
+  const commit = await commitBody(reservation, options)
+  const response = await request(server, 'PUT', `notes/${reservation.id}`, commit, options.client)
+  expect(response.status).toBe(201)
+  return { ...reservation, envelope: commit.envelope }
+}
+
+/** Asks for the short code of a note. */
+export async function shorten(server: string, { id, deleteToken }: ApiReservation): Promise<Response> {
+  return request(server, 'POST', `notes/${id}/short`, { deleteToken })
 }
 
 /** Seals a note without a browser, for specs that are about opening it. */
@@ -116,15 +150,19 @@ export async function readsLeft({ id }: { id: string }): Promise<number | 'gone'
   return (await response.json()).lifecycle.remainingReads
 }
 
-export async function valkeyCli(...args: string[]): Promise<string> {
+/** Runs a program in the container of a service, and returns what it prints. */
+export async function inContainer(service: string, ...command: string[]): Promise<string> {
   needsTestStack()
-  const { stdout } = await exec(
-    'docker',
-    ['compose', '-f', 'docker-compose.dev.yaml', 'exec', '-T', 'valkey', 'valkey-cli', '--raw', ...args],
-    { cwd: process.cwd() },
-  )
+  const compose = ['compose', '-f', 'docker-compose.dev.yaml', 'exec', '-T', service]
+  const { stdout } = await exec('docker', [...compose, ...command])
   return stdout.trim()
 }
+
+export const valkeyCli = (...args: string[]) => inContainer('valkey', 'valkey-cli', '--raw', ...args)
+/** Deletes every key that matches a pattern. */
+export const forget = (pattern: string) =>
+  valkeyCli('EVAL', "for _, key in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', key) end", '0', pattern)
+export const admin = (service: string, ...args: string[]) => inContainer(service, 'nyanbin-admin', ...args)
 
 export type CreateOptions = {
   text?: string
@@ -211,7 +249,7 @@ export function parseNoteLink(link: string): { server: string; id: string; secre
 export async function expectNoteMissing(link: string): Promise<void> {
   const { server, id } = parseNoteLink(link)
   const response = await fetch(`${server}/api/notes/${id}`)
-  expect([404, 410]).toContain(response.status)
+  expect(response.status).toBe(404)
 }
 
 // Started through Node, because only a POSIX system can start a script by its path.

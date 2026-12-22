@@ -1,163 +1,156 @@
 import { expect, test } from '@playwright/test'
-import { commitNote, OPS_SERVER, reserveNote, valkeyCli, waitReady } from '../utils'
+import { randomInt } from 'node:crypto'
+import {
+  admin,
+  commitNote,
+  expectError,
+  forget,
+  OPS_SERVER,
+  request,
+  reserveNote,
+  SERVER,
+  storeNote,
+  UNKNOWN_NOTE,
+  valkeyCli,
+  waitReady,
+} from '../utils'
 import { overOneConnection } from './connection'
 
-// Strictly in order, because all tests here draw from the same per-client buckets of the ops instance.
-test.describe.configure({ mode: 'serial' })
+// The ops service takes the word of X-Forwarded-For, so every test is a client that it has never seen before.
+const group = () => randomInt(0x10000).toString(16)
+const newClient = () => `2001:db8:${group()}:${group()}::1`
 
-// Mirrors the ops service overrides in docker-compose.dev.yaml.
-const INFO_LIMIT = 5
-const REVEAL_LIMIT = 4
-const DELETE_LIMIT = 3
-const BYTE_QUOTA = 131_072
-const WINDOW_SECONDS = 60
-const GLOBAL_SHORT_CREATE_LIMIT = 2
+// Every test goes over its limit at the start of a window of a minute.
+const WINDOW = { least: 50, most: 60 }
 
-function expectRetryAfter(response: Response, max: number): void {
-  const retryAfter = response.headers.get('retry-after')
-  expect(retryAfter).not.toBeNull()
-  expect(retryAfter).toMatch(/^\d+$/)
-  const seconds = Number(retryAfter)
-  expect(seconds).toBeGreaterThanOrEqual(1)
-  expect(seconds).toBeLessThanOrEqual(max)
+function expectSeconds(seconds: string | null, { least, most }: typeof WINDOW): void {
+  expect(Number(seconds)).toBeGreaterThanOrEqual(least)
+  expect(Number(seconds)).toBeLessThanOrEqual(most)
 }
 
-async function expectRateLimited(response: Response, retryAfterMax: number): Promise<void> {
-  expect(response.status).toBe(429)
-  expectRetryAfter(response, retryAfterMax)
-  const body = (await response.json()) as Record<string, unknown>
-  expect(Object.keys(body).sort()).toEqual(['code', 'message'])
-  expect(body.code).toBe('rate_limited')
+/** Expects a refusal that says how many seconds to wait. */
+async function expectLimited(response: Response, wait: typeof WINDOW): Promise<void> {
+  await expectError(response, 429, 'rate_limited')
+  expectSeconds(response.headers.get('retry-after'), wait)
 }
 
-test.beforeAll(async () => {
-  await waitReady(OPS_SERVER)
+test.beforeAll(() => waitReady(OPS_SERVER))
+
+// The limits of docker-compose.dev.yaml, and the answer below them. Requests count whether they succeed or fail.
+for (const [operation, limit, method, path, status] of [
+  ['reserve', 6, 'POST', 'notes/reserve', 400],
+  ['commit', 6, 'PUT', 'notes/{id}', 400],
+  ['info', 5, 'GET', 'notes/{id}', 200],
+  ['reveal', 4, 'POST', 'notes/{id}/reveal', 200],
+  ['delete', 3, 'DELETE', 'notes/{id}', 400],
+] as const) {
+  test(`${operation} is limited to ${limit} requests per client`, async () => {
+    const { id } = await storeNote(OPS_SERVER, { client: newClient() })
+    const client = newClient()
+    const send = (from: string) => request(OPS_SERVER, method, path.replace('{id}', id), undefined, from)
+    for (let sent = 0; sent < limit; sent += 1) expect((await send(client)).status).toBe(status)
+    await expectLimited(await send(client), WINDOW)
+    expect((await send(newClient())).status).toBe(status)
+  })
+}
+
+test('short lookups are limited to 2 per client, and to fewer while the operator holds them down', async () => {
+  const lookUpThrice = async () => {
+    const client = newClient()
+    // Not a possible code, or it would count as a guess and set off the tripwire in the end.
+    const lookUp = async () => (await request(OPS_SERVER, 'GET', 'short/0', undefined, client)).status
+    return [await lookUp(), await lookUp(), await lookUp()]
+  }
+  expect(await lookUpThrice()).toEqual([400, 400, 429])
+  await admin('ops', 'switch', 'resolve_hardened', 'on')
+  try {
+    expect(await lookUpThrice()).toEqual([400, 429, 429])
+  } finally {
+    await admin('ops', 'switch', 'resolve_hardened', 'off')
+  }
+  expect(await lookUpThrice()).toEqual([400, 400, 429])
 })
 
-test(`info bucket admits ${INFO_LIMIT} requests per window, then 429 with Retry-After`, async () => {
-  const reservation = await reserveNote(OPS_SERVER, { maxReads: 0 })
-  const { response: commit } = await commitNote(OPS_SERVER, reservation, { textBytes: 64 })
-  expect([200, 201]).toContain(commit.status)
-
-  for (let attempt = 1; attempt <= INFO_LIMIT; attempt += 1) {
-    const response = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`)
-    expect(response.status, `info request ${attempt} must still be admitted`).toBe(200)
-  }
-  const limited = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`)
-  await expectRateLimited(limited, WINDOW_SECONDS)
+test('new short links are limited to 1 per client and 2 in total', async () => {
+  const total = 'nyanbin:ops:rate:short_create:global'
+  await forget(total)
+  const create = (client: string) =>
+    request(OPS_SERVER, 'POST', `${UNKNOWN_NOTE}/short`, { deleteToken: 'A'.repeat(43) }, client)
+  const client = newClient()
+  expect((await create(client)).status).toBe(404)
+  await expectLimited(await create(client), WINDOW)
+  // What was refused does not count for the others.
+  expect((await create(newClient())).status).toBe(404)
+  await expectLimited(await create(newClient()), WINDOW)
 
   // A counter from a time when the window was longer must not outlive the one set now.
-  const counter = await valkeyCli('KEYS', 'nyanbin:ops:rate:info:address:*')
-  expect(await valkeyCli('EXPIRE', counter, '3600')).toBe('1')
-  await expectRateLimited(await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`), WINDOW_SECONDS)
-  expect(Number(await valkeyCli('TTL', counter))).toBeLessThanOrEqual(WINDOW_SECONDS)
+  await valkeyCli('EXPIRE', total, '3600')
+  await expectLimited(await create(newClient()), WINDOW)
+  expectSeconds(await valkeyCli('TTL', total), WINDOW)
 })
 
-test(`reveal bucket admits ${REVEAL_LIMIT} requests per window, then 429`, async () => {
-  // Unlimited reads: only the rate limiter may refuse, never read exhaustion.
-  const reservation = await reserveNote(OPS_SERVER, { maxReads: 0 })
-  const { response: commit } = await commitNote(OPS_SERVER, reservation, { textBytes: 64 })
-  expect([200, 201]).toContain(commit.status)
-
-  for (let attempt = 1; attempt <= REVEAL_LIMIT; attempt += 1) {
-    const response = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}/reveal`, { method: 'POST' })
-    expect(response.status, `reveal request ${attempt} must still be admitted`).toBe(200)
-  }
-  const limited = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}/reveal`, { method: 'POST' })
-  await expectRateLimited(limited, WINDOW_SECONDS)
-})
-
-test(`delete bucket admits ${DELETE_LIMIT} attempts per window, then 429`, async () => {
-  const reservation = await reserveNote(OPS_SERVER, { maxReads: 0 })
-  const { response: commit } = await commitNote(OPS_SERVER, reservation, { textBytes: 64 })
-  expect([200, 201]).toContain(commit.status)
-
-  // Wrong-but-well-formed capability: 43 base64url chars that hash to nothing we committed.
-  const forgedToken = 'A'.repeat(43)
-  expect(forgedToken).not.toBe(reservation.deleteToken)
-
-  for (let attempt = 1; attempt <= DELETE_LIMIT; attempt += 1) {
-    const response = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`, {
-      method: 'DELETE',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deleteToken: forgedToken }),
-    })
-    expect(response.status, `forged delete ${attempt} must be refused, not throttled`).toBe(403)
-  }
-  const limited = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`, {
-    method: 'DELETE',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ deleteToken: forgedToken }),
-  })
-  await expectRateLimited(limited, WINDOW_SECONDS)
-
-  // The limiter never looks at a body. It still has to arrive before the refusal
-  // goes out, or the client sees a broken connection in place of the answer.
-  const answers = await overOneConnection(OPS_SERVER, [
-    { method: 'DELETE', path: `/api/notes/${reservation.id}`, body: ' '.repeat(3_000_000) },
-    { method: 'GET', path: '/api/live' },
-  ])
-  expect(answers).toEqual([
-    { status: 429, code: 'rate_limited', reused: false },
-    { status: 200, code: undefined, reused: true },
-  ])
-})
-
-test(`short-create global ceiling admits ${GLOBAL_SHORT_CREATE_LIMIT} requests, then 429`, async () => {
-  // The per-client short-create limit is 10000 on this isolated service, so
-  // the third request can only be rejected by the operation's global ceiling.
-  for (let attempt = 1; attempt <= GLOBAL_SHORT_CREATE_LIMIT + 1; attempt += 1) {
-    const reservation = await reserveNote(OPS_SERVER, { maxReads: 0 })
-    const { response: commit } = await commitNote(OPS_SERVER, reservation, {
-      textBytes: 64,
-      password: 'isolated-global-ceiling',
-    })
-    expect(commit.status).toBe(201)
-
-    const response = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}/short`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deleteToken: reservation.deleteToken }),
-    })
-    if (attempt <= GLOBAL_SHORT_CREATE_LIMIT) {
-      expect(response.status).toBe(201)
-    } else {
-      await expectRateLimited(response, WINDOW_SECONDS)
-    }
-  }
-})
-
-// Last on purpose: exhausting the hourly byte quota blocks every later commit on this
-// instance until the hour boundary (which is also why local re-runs within the same hour
-// see this trip earlier — the bucket is hourly by design).
-test('hourly upload byte quota trips 429 with Retry-After up to the hour boundary', async () => {
-  const bigNoteBytes = 64 * 1024
-  let committedBytes = 0
-  let limited: Response | undefined
-
-  // Quota 131072 with ~64 KiB envelopes: the trip must come on the 2nd or 3rd commit.
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    const reservation = await reserveNote(OPS_SERVER, { maxReads: 0 })
-    const { response, envelopeBytes } = await commitNote(OPS_SERVER, reservation, {
-      textBytes: bigNoteBytes,
-    })
-    if (response.status === 429) {
-      limited = response
-      break
-    }
-    expect([200, 201], `commit ${attempt} must succeed under the quota`).toContain(response.status)
-    committedBytes += envelopeBytes
-    expect(attempt, 'quota must trip by the third large commit').toBeLessThan(3 + 1)
-  }
-
-  expect(limited, 'byte quota must eventually refuse a commit').toBeDefined()
-  expect(committedBytes).toBeLessThanOrEqual(BYTE_QUOTA)
-  await expectRateLimited(limited as Response, 3600)
-
-  // The operator finds the client in the list of those refused most often.
+test('a client over its hourly quota is refused, and the operator can find, block and unblock it', async () => {
+  const client = newClient()
+  const commit = async () =>
+    commitNote(OPS_SERVER, await reserveNote(OPS_SERVER, { client }), { client, textBytes: 60_000 })
+  // Only the first five are shown, and clients of earlier runs could be ahead of this one.
+  await forget('nyanbin:ops:rej:*')
+  await forget('nyanbin:ops:block:*')
+  // The table of refused clients is full. A newcomer takes the place of the lowest and counts on from there, or it would
+  // never show up. There are two tables, in case the hour ends meanwhile.
   const hour = Math.floor(Date.now() / 3_600_000)
-  const refused = await Promise.all(
-    [hour, hour - 1].map((at) => valkeyCli('ZRANGE', `nyanbin:ops:rej:commit:${at}`, '0', '-1')),
-  )
-  expect(refused.join('\n')).toMatch(/^[0-9a-f]{32}$/m)
+  const tables = [hour, hour + 1].map((at) => `nyanbin:ops:rej:commit:${at}`)
+  const crowd = "for other = 1, 1024 do redis.call('ZADD', KEYS[1], 5, KEYS[1] .. other) end"
+  for (const table of tables) await valkeyCli('EVAL', crowd, '1', table)
+
+  // 128 KiB an hour are enough for two of these notes.
+  for (let stored = 0; stored < 2; stored += 1) expect((await commit()).status).toBe(201)
+  for (let refused = 0; refused < 3; refused += 1) await expectLimited(await commit(), { least: 1, most: 3600 })
+  const listed = /^ {2}commit ([0-9a-f]{32})=8$/m
+  const [refusals, busiest] = (await admin('ops', 'stats')).split('\nbusiest_buckets:\n')
+  expect(refusals).toMatch(listed)
+  const [, bucket] = listed.exec(refusals) ?? []
+  expect(busiest).toContain(`  commit ${bucket}=5`)
+  for (const table of tables) expect(await valkeyCli('ZCARD', table)).toBe('1024')
+
+  const info = (from = client) => request(OPS_SERVER, 'GET', UNKNOWN_NOTE, undefined, from)
+  const block = `nyanbin:ops:block:${bucket}`
+  expect(await admin('ops', 'block', bucket, '--ttl', '300')).toBe(`block ${bucket}=on ttl=300`)
+  expectSeconds(await valkeyCli('TTL', block), { least: 290, most: 300 })
+  // Half a second over a whole number. A client that waits as long as it is told has to find the block gone.
+  await valkeyCli('PEXPIRE', block, '299499')
+  const refused = await info()
+  await expectLimited(refused, { least: 290, most: 300 })
+  const wait = Number(refused.headers.get('retry-after')) * 1000
+  expect(Number(await valkeyCli('PTTL', block))).toBeLessThanOrEqual(wait)
+  expect((await info(newClient())).status).toBe(404)
+  const blocked = await admin('ops', 'stats')
+  expect(blocked).toContain('blocked_buckets=1\n')
+  expect(blocked).toContain(`  info ${bucket}=1`)
+  expect(await admin('ops', 'unblock', bucket)).toBe(`block ${bucket}=off`)
+  expect((await info()).status).toBe(404)
+})
+
+test('a client that is refused has had its whole request read', async () => {
+  // The limiter never looks at a body. If the refusal went out before the body had arrived, the client would see a
+  // broken connection in place of it.
+  const attempt = { method: 'DELETE', path: `/api/${UNKNOWN_NOTE}` }
+  const large = { ...attempt, body: ' '.repeat(3_000_000) }
+  const calls = [attempt, attempt, attempt, large, { method: 'GET', path: '/api/live' }]
+  const answers = await overOneConnection(OPS_SERVER, calls, newClient())
+  expect(answers.map(({ status, reused }) => [status, reused])).toEqual([
+    [400, false],
+    [400, true],
+    [400, true],
+    [429, true],
+    [200, true],
+  ])
+})
+
+test('without a trusted proxy, X-Forwarded-For names nobody', async () => {
+  const counters = 'nyanbin:test:rate:info:address:*'
+  await forget(counters)
+  for (let sent = 0; sent < 3; sent += 1) await request(SERVER, 'GET', UNKNOWN_NOTE, undefined, newClient())
+  // One key and no more: whatever runs beside this test reaches the default instance from the same address.
+  expect(await valkeyCli('KEYS', counters)).toMatch(/^\S+$/)
 })

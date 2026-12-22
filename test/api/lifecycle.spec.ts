@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import http from 'node:http'
-import { CLI, getLinkFromCLI, parseNoteLink, reserveNote, SERVER, valkeyCli } from '../utils'
+import { request, reserveNote, SERVER, shorten, storeNote, valkeyCli } from '../utils'
+
+const secondsLeft = async (key: string) => Number(await valkeyCli('TTL', `nyanbin:test:${key}`))
 
 async function valkeyTimeMs(): Promise<number> {
   const [seconds, microseconds] = (await valkeyCli('TIME')).split(/\s+/).map(Number)
@@ -9,35 +11,36 @@ async function valkeyTimeMs(): Promise<number> {
 
 test('reservation expiry is minted from Valkey time and explicit zero removes the read cap', async () => {
   const before = await valkeyTimeMs()
-  const response = await fetch(`${SERVER}/api/notes/reserve`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ expiresIn: 3600, maxReads: 0 }),
-  })
+  const { lifecycle } = await reserveNote(SERVER, { maxReads: 0 })
   const after = await valkeyTimeMs()
 
-  expect(response.status).toBe(201)
-  const reservation = (await response.json()) as {
-    lifecycle: { expiresAt: number; maxReads?: number }
-  }
-  expect(reservation.lifecycle.expiresAt).toBeGreaterThanOrEqual(before + 3_600_000)
-  expect(reservation.lifecycle.expiresAt).toBeLessThanOrEqual(after + 3_600_000)
-  expect(reservation.lifecycle).not.toHaveProperty('maxReads')
+  expect(lifecycle.expiresAt).toBeGreaterThanOrEqual(before + 3_600_000)
+  expect(lifecycle.expiresAt).toBeLessThanOrEqual(after + 3_600_000)
+  expect(lifecycle).not.toHaveProperty('maxReads')
 })
 
 test('omitted maxReads uses the configured default', async () => {
-  const response = await fetch(`${SERVER}/api/notes/reserve`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ expiresIn: 3600 }),
-  })
+  const response = await request(SERVER, 'POST', 'notes/reserve', { expiresIn: 3600 })
   expect(response.status).toBe(201)
-  await expect(response.json()).resolves.toMatchObject({ lifecycle: { maxReads: 1 } })
+  expect(await response.json()).toMatchObject({ lifecycle: { maxReads: 1 } })
+})
+
+test('the store itself ends a reservation, a note and its short code', async () => {
+  const { id } = await reserveNote(SERVER)
+  const reserved = await secondsLeft(`reservation:${id}`)
+  expect(reserved).toBeGreaterThan(100)
+  expect(reserved).toBeLessThanOrEqual(120)
+
+  const note = await storeNote(SERVER, { password: 'nyan' })
+  const { code } = await (await shorten(SERVER, note)).json()
+  for (const key of [`note:${note.id}`, `short:${code}`]) {
+    expect(await valkeyCli('PEXPIRETIME', `nyanbin:test:${key}`), key).toBe(String(note.lifecycle.expiresAt))
+  }
 })
 
 test('a commit that is still arriving keeps its reservation alive', async () => {
-  const reservation = await reserveNote(SERVER)
-  const upload = http.request(`${SERVER}/api/notes/${reservation.id}`, {
+  const { id } = await reserveNote(SERVER)
+  const upload = http.request(`${SERVER}/api/notes/${id}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json', 'content-length': 800_000 },
   })
@@ -45,22 +48,16 @@ test('a commit that is still arriving keeps its reservation alive', async () => 
   upload.write('{')
   try {
     // The usual 120 seconds, plus one for every 8,000 bytes on their way.
-    const secondsLeft = async () => Number(await valkeyCli('TTL', `nyanbin:test:reservation:${reservation.id}`))
-    await expect.poll(secondsLeft).toBeGreaterThan(200)
-    expect(await secondsLeft()).toBeLessThanOrEqual(220)
+    await expect.poll(() => secondsLeft(`reservation:${id}`)).toBeGreaterThan(200)
+    expect(await secondsLeft(`reservation:${id}`)).toBeLessThanOrEqual(220)
   } finally {
     upload.destroy()
   }
 })
 
 test('concurrent reveal consumes exactly the configured read cap', async () => {
-  const created = await CLI('create', 'text', 'Atomic across simultaneous readers.', '--max-reads', '3', '--expires', '1h')
-  const link = getLinkFromCLI(created.stdout)
-  const { server, id } = parseNoteLink(link)
-
-  const responses = await Promise.all(
-    Array.from({ length: 16 }, () => fetch(`${server}/api/notes/${id}/reveal`, { method: 'POST' })),
-  )
-  expect(responses.filter((response) => response.status === 200)).toHaveLength(3)
-  expect(responses.filter((response) => response.status === 404 || response.status === 410)).toHaveLength(13)
+  const { id } = await storeNote(SERVER, { maxReads: 3 })
+  const reveal = async () => (await request(SERVER, 'POST', `notes/${id}/reveal`)).status
+  const statuses = await Promise.all(Array.from({ length: 16 }, reveal))
+  expect(statuses.sort()).toEqual([...Array(3).fill(200), ...Array(13).fill(404)])
 })

@@ -60,9 +60,15 @@ services:
     <<: *app
     environment:
       NYANBIN_REDIS_PREFIX: "nyanbin:ops:"
+      # Whoever connects counts as a proxy, so a test can be any client it likes.
+      NYANBIN_TRUSTED_PROXY_CIDRS: 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # The limits for one client all differ, so that a mix-up shows.
+      NYANBIN_RATE_LIMIT_REQUESTS: 6
       NYANBIN_RATE_LIMIT_INFO_REQUESTS: 5
       NYANBIN_RATE_LIMIT_REVEAL_REQUESTS: 4
       NYANBIN_RATE_LIMIT_DELETE_REQUESTS: 3
+      NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS: 2
+      NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS: 1
       NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS: 2
       NYANBIN_CORS_ORIGINS: https://allowed.example
       NYANBIN_BUCKET_BYTES_PER_HOUR: 131072
@@ -75,7 +81,8 @@ services:
     <<: *app
     environment:
       NYANBIN_REDIS_PREFIX: "nyanbin:pressure:"
-      # Room for one note above the 64 KiB small-note line (~99 KB stored) next to others.
-      NYANBIN_STORAGE_BUDGET_BYTES: 250000
+      # The last tenth of it has room for the smallest large note (~99 KB stored). So what refuses
+      # such a note above 90 % is the rule for large notes, and not a lack of room.
+      NYANBIN_STORAGE_BUDGET_BYTES: 1100000
     ports:
       - "127.0.0.1:3002:8000"

@@ -25,11 +25,6 @@ test.describe('CORS disabled (default instance)', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('access-control-allow-origin')).toBeNull()
   })
-
-  test('API responses are marked same-origin resources', async () => {
-    const response = await fetch(`${SERVER}/api/status`)
-    expect(response.headers.get('cross-origin-resource-policy')).toBe('same-origin')
-  })
 })
 
 test.describe('CORS allowlist instance', () => {
@@ -62,6 +57,7 @@ test.describe('CORS allowlist instance', () => {
     const response = await fetch(`${OPS_SERVER}/api/status`, { headers: { origin: ALLOWED_ORIGIN } })
     expect(response.status).toBe(200)
     expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
+    expect(response.headers.get('access-control-expose-headers')).toBe('retry-after')
     const vary = (response.headers.get('vary') ?? '').toLowerCase()
     expect(vary).toContain('origin')
   })

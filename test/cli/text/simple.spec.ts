@@ -1,5 +1,13 @@
 import { expect, test } from '@playwright/test'
-import { CLI, expectNoteMissing, getDeleteTokenFromCLI, getLinkFromCLI, parseNoteLink } from '../../utils'
+import {
+  CLI,
+  expectError,
+  expectNoteMissing,
+  getDeleteTokenFromCLI,
+  getLinkFromCLI,
+  parseNoteLink,
+  request,
+} from '../../utils'
 
 test.describe('Nyanbin CLI text flow', () => {
   test('reports v1 server limits and defaults', async () => {
@@ -31,12 +39,8 @@ test.describe('Nyanbin CLI text flow', () => {
     const link = getLinkFromCLI(created.stdout)
     const token = getDeleteTokenFromCLI(created.stdout)
     const { server, id } = parseNoteLink(link)
-    const denied = await fetch(`${server}/api/notes/${id}`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deleteToken: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }),
-    })
-    expect(denied.status).toBe(403)
+    const denied = await request(server, 'DELETE', `notes/${id}`, { deleteToken: 'A'.repeat(43) })
+    await expectError(denied, 403, 'invalid_delete_token')
     await CLI('delete', link, '--delete-token', token)
     await expectNoteMissing(link)
   })

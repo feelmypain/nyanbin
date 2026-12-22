@@ -38,6 +38,15 @@ test('inline marks and links', () => {
   ])
 })
 
+test('inline code stands between one, two or three backticks', () => {
+  expect(parseInline('```hunter2``` ``x`` `y')).toEqual([
+    { kind: 'code', text: 'hunter2' },
+    { kind: 'text', text: ' ' },
+    { kind: 'code', text: 'x' },
+    { kind: 'text', text: ' `y' },
+  ])
+})
+
 test('a link that could run something stays text', () => {
   for (const target of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,x', 'vbscript:x', 'file:///etc/passwd', '//example.com', '/about']) {
     const text = `[click](${target})`
@@ -47,7 +56,7 @@ test('a link that could run something stays text', () => {
 
 test('hostile text is parsed in linear time', () => {
   const started = performance.now()
-  for (const text of ['[', '[a](', '*', '**a', '`', '[a](('].map((part) => part.repeat(100_000))) {
+  for (const text of ['[', '[a](', '*', '**a', '`', '```a``', '[a](('].map((part) => part.repeat(100_000))) {
     expect(parseInline(text).map((part) => part.text).join('').length).toBeLessThanOrEqual(text.length)
   }
   expect(performance.now() - started).toBeLessThan(5_000)

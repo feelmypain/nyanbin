@@ -45,14 +45,14 @@ export function parseBlocks(text: string): Block[] {
 // cannot contain brackets, and a link target ends at whitespace or an unmatched parenthesis
 // (one balanced pair, as in Wikipedia URLs, is allowed). Before, every unclosed `[` rescanned
 // the rest of the paragraph, and a long note could freeze the tab.
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|\[([^[\]\n]{1,500})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)/g
+const INLINE = /(`{1,3})([^`\n]+)\1|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|\[([^[\]\n]{1,500})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)/g
 
 /** Bold, italic, code, and links within a line. A link to anything but the web or mail stays text. */
 export function parseInline(text: string): Inline[] {
 	const parts: Inline[] = []
 	let cursor = 0
 	for (const match of text.matchAll(INLINE)) {
-		const [token, code, strong, em, label, target] = match
+		const [token, , code, strong, em, label, target] = match
 		if (match.index > cursor) parts.push({ kind: 'text', text: text.slice(cursor, match.index) })
 		cursor = match.index + token.length
 		const href = target && safeUrl(target, ['https:', 'http:', 'mailto:'])

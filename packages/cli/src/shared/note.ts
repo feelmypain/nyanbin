@@ -33,21 +33,26 @@ export function sealedBytes(format: PrivatePayload['format'], textBytes: number,
 }
 
 /**
- * `name`, or the first numbered form of it that is not `taken`: `image.png` becomes `image-2.png`.
- * A leading dot starts the stem, not an extension. The stem gives up characters where the number
- * would push the name past the protocol's limit; the start and the end of a valid name never change.
+ * `name` with `mark` before its extension: `image.png` and `-2` give `image-2.png`. A leading dot
+ * starts the stem, not an extension. The stem gives up characters where the mark would push the
+ * name past the protocol's limit, and an extension too long to leave it any is cut as part of it.
  */
-export function freeFilename(name: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(name)) return name
+export function markFilename(name: string, mark: string): string {
+  const room = (end: string) => PORTABLE_FILENAME_BYTES - encoder.encode(end).length
   const dot = name.lastIndexOf('.')
-  const extension = dot > 0 ? name.slice(dot) : ''
-  for (let number = 2; ; number += 1) {
-    const suffix = `-${number}${extension}`
-    const stem = Array.from(dot > 0 ? name.slice(0, dot) : name)
-    while (stem.length > 1 && encoder.encode(stem.join('') + suffix).length > PORTABLE_FILENAME_BYTES) stem.pop()
-    const numbered = stem.join('') + suffix
-    if (!taken.has(numbered)) return numbered
-  }
+  // A character takes up to four bytes.
+  const extension = dot > 0 && room(mark + name.slice(dot)) >= 4 ? name.slice(dot) : ''
+  const end = mark + extension
+  const stem = Array.from(name.slice(0, name.length - extension.length))
+  while (encoder.encode(stem.join('')).length > room(end)) stem.pop()
+  return stem.join('') + end
+}
+
+/** `name`, or the first numbered form of it that is not `taken`: `image.png` becomes `image-2.png`. */
+export function freeFilename(name: string, taken: ReadonlySet<string>): string {
+  let free = name
+  for (let number = 2; taken.has(free); number += 1) free = markFilename(name, `-${number}`)
+  return free
 }
 
 /** The steps of sealing a note, in order. The server stores nothing before the last one. */

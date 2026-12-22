@@ -1,8 +1,6 @@
-import { createAPI } from '../shared/api.js'
-import { parseNoteReference } from '../shared/protocol.js'
+import { findNote } from '../utils/utils.js'
 
 export async function deleteNoteByLink(input: URL | string, deleteToken: string): Promise<void> {
-  const link = parseNoteReference(input.toString())
-  const api = createAPI({ server: link.server })
-  await api.deleteNote(link.id, deleteToken)
+  const { api, id } = await findNote(input)
+  await api.deleteNote(id, deleteToken)
 }

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { exit as exitNode } from 'node:process'
-import { API, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
-import { NyanbinError } from '../shared/protocol.js'
+import { API, createAPI, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
+import { NyanbinError, parseNoteReference } from '../shared/protocol.js'
 
 // Undefined on Windows, whatever the type declarations say.
 export const O_NOFOLLOW: number | undefined = constants.O_NOFOLLOW
@@ -24,6 +24,13 @@ export function errorMessage(error: unknown): string {
   }
   if (error instanceof NyanbinError || error instanceof Error) return error.message
   return 'unknown error'
+}
+
+/** Finds the note behind a link. The server has to say which one a short link stands for. */
+export async function findNote(input: URL | string): Promise<{ api: APIClient; id: string; secret?: Uint8Array }> {
+  const link = parseNoteReference(input.toString())
+  const api = createAPI({ server: link.server })
+  return { api, id: link.id ?? (await api.resolveShort(link.code)).id, secret: link.secret }
 }
 
 export function resolveLifecycle(

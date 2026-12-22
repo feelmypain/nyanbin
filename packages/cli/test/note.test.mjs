@@ -7,6 +7,7 @@ import {
   decryptPayload,
   encodeBase64Url,
   freeFilename,
+  markFilename,
   parseNoteReference,
   sealNote,
   sealedBytes,
@@ -116,4 +117,12 @@ test('taken file names get the first free number before their extension', () => 
   assert.equal(freeFilename('README', taken), 'README-2')
   const long = freeFilename(`${'x'.repeat(251)}.txt`, taken)
   assert.equal(long, `${'x'.repeat(249)}-2.txt`)
+})
+
+test('a mark goes before the extension, and the name stays within its limit', () => {
+  assert.equal(markFilename('report.tar.gz', ' (1)'), 'report.tar (1).gz')
+  assert.equal(markFilename(`${'猫'.repeat(83)}.txt`, ' (12)'), `${'猫'.repeat(82)} (12).txt`)
+  // No room for a stem before this extension, so the end of the name gives way.
+  const name = `a.${'x'.repeat(253)}`
+  assert.equal(markFilename(name, '-2'), `${name.slice(0, 253)}-2`)
 })

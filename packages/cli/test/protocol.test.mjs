@@ -9,10 +9,13 @@ import {
   decryptPayload,
   encodeBase64Url,
   encryptPayload,
+  escapeTerminal,
   parseEnvelope,
   parseEnvelopeHeader,
+  parseNoteReference,
   validateBase64Url,
   validatePayload,
+  validatePortableFilename,
 } from '../dist/shared/protocol.js'
 
 const id = '0123456789abcdefghijklmnopqrstuv'
@@ -318,4 +321,37 @@ test('payload validation checks attachment sizes without decoding, with the same
   ]) {
     assert.throws(() => validatePayload(note([file(data, size)])), (error) => error.code === code && error.message === message, data)
   }
+})
+
+test('a link names its note by id or by short code, and a query string changes nothing', () => {
+  const link = `https://notes.example/note/${id}`
+  const fragment = `#${encodeBase64Url(secret)}`
+  assert.deepEqual(parseNoteReference(link + fragment), { server: 'https://notes.example', id, secret })
+  assert.deepEqual(parseNoteReference(`${link}/?utm_source=mail&x=1${fragment}`), { server: 'https://notes.example', id, secret })
+  assert.deepEqual(parseNoteReference('http://notes.example:8080/s/012345'), { server: 'http://notes.example:8080', code: '012345' })
+  for (const damaged of ['nonsense', 'ftp://notes.example/s/012345', 'https://me:pw@notes.example/s/012345', 'https://notes.example/s/12345', `${link}x`, `${link}#AAAA`]) {
+    assert.throws(() => parseNoteReference(damaged), NyanbinError, damaged)
+  }
+})
+
+test('a file name that is not portable is named with the rule it breaks', () => {
+  for (const [name, message] of [
+    ['', 'the file name "" is not portable: it is empty'],
+    ['é'.repeat(128), `the file name "${'é'.repeat(128)}" is not portable: it is longer than 255 bytes`],
+    ['a\u202eb', 'the file name "a\\u{202e}b" is not portable: it contains a control or text direction character'],
+    ['a/b', 'the file name "a/b" is not portable: it contains a slash, a backslash or a colon'],
+    ['.env', 'the file name ".env" is not portable: it starts or ends with a dot or a space'],
+    ['nul.txt', 'the file name "nul.txt" is not portable: Windows reserves it for a device'],
+  ]) assert.throws(() => validatePortableFilename(name), { code: 'INVALID_PAYLOAD', message })
+  // A stranger's note may hold a name without end.
+  assert.throws(() => validatePortableFilename('x'.repeat(1_000_000)), (error) => error.message.length < 400)
+})
+
+test('Windows line endings stay, but a lone carriage return is escaped', () => {
+  assert.equal(escapeTerminal('one\r\n\ttwo\rthree\r'), 'one\r\n\ttwo\\u{000d}three\\u{000d}')
+})
+
+test('a note sealed with a secret and a password opens with the password alone', async () => {
+  const envelope = await encryptPayload(payload, { id, lifecycle, secret, password: 'right' })
+  assert.deepEqual(await decryptPayload(envelope, { id, lifecycle, password: 'right' }), payload)
 })

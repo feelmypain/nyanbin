@@ -4,17 +4,17 @@ import { basename, extname, resolve } from 'node:path'
 import type { Writable } from 'node:stream'
 import pretty from 'pretty-bytes'
 
-import { createAPI } from '../shared/api.js'
 import {
   NyanbinError,
   decodeBase64Url,
   decryptPayload,
-  parseNoteReference,
+  escapeTerminal,
+  escapeTerminalLine,
   validatePayload,
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { O_NOFOLLOW, errorMessage } from '../utils/utils.js'
+import { O_NOFOLLOW, errorMessage, findNote } from '../utils/utils.js'
 
 export type DownloadOptions = {
   all?: boolean
@@ -23,18 +23,9 @@ export type DownloadOptions = {
 }
 
 const OUTPUT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (O_NOFOLLOW ?? 0)
-const TERMINAL_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu
-const TERMINAL_LINE_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu
 // Characters Windows refuses in a file name. Portable names already exclude
 // controls, slashes and colons, so this leaves " * < > ? and |.
 const WINDOWS_RESERVED_CHARACTERS = /[\u0000-\u001f"*/:<>?\\|]/g
-
-export function escapeTerminal(value: string): string {
-  return value.replace(TERMINAL_CONTROL, (character) => `\\u{${character.codePointAt(0)!.toString(16).padStart(4, '0')}}`)
-}
-export function escapeTerminalLine(value: string): string {
-  return value.replace(TERMINAL_LINE_CONTROL, (character) => `\\u{${character.codePointAt(0)!.toString(16).padStart(4, '0')}}`)
-}
 
 /**
  * The name an attachment is saved under, before collision numbering. Protocol
@@ -205,8 +196,7 @@ function readConsumed(error: unknown): Error {
 export async function download(input: URL | string, allOrOptions: boolean | DownloadOptions = false, suggestedPassword?: string) {
   const options: DownloadOptions =
     typeof allOrOptions === 'boolean' ? { all: allOrOptions, password: suggestedPassword } : allOrOptions
-  const link = parseNoteReference(input.toString())
-  const api = createAPI({ server: link.server })
+  const { api, id, secret } = await findNote(input)
   // Settled before the read is spent. Without a terminal nobody can answer the
   // prompt, so every attachment is saved, exactly as with --all.
   const all = options.all ?? false
@@ -214,20 +204,20 @@ export async function download(input: URL | string, allOrOptions: boolean | Down
   const password = options.password ?? ''
 
   // Info is passive and catches malformed links before consuming a read. Reveal consumes atomically before decryption.
-  const noteInfo = await api.info(link.id)
+  const noteInfo = await api.info(id)
   if (noteInfo.passwordProtected && password === '') {
     throw new NyanbinError('INVALID_LINK', 'this note is password protected; pass its password with --password or --password-stdin. No read was used.')
   }
-  if (link.secret === undefined && password === '') {
+  if (secret === undefined && password === '') {
     throw new NyanbinError('INVALID_LINK', 'note link is missing its secret fragment. No read was used.')
   }
-  const revealed = await api.reveal(link.id)
+  const revealed = await api.reveal(id)
   let payload: PrivatePayload
   try {
     payload = await decryptPayload(revealed.envelope, {
-      id: link.id,
+      id,
       lifecycle: { expiresAt: noteInfo.lifecycle.expiresAt, ...(noteInfo.lifecycle.maxReads === undefined ? {} : { maxReads: noteInfo.lifecycle.maxReads }) },
-      ...(link.secret === undefined ? {} : { secret: link.secret }),
+      ...(secret === undefined ? {} : { secret }),
       ...(options.password === undefined ? {} : { password: options.password }),
     })
   } catch (error) {

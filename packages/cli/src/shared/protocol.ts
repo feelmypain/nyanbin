@@ -9,6 +9,7 @@ export const AES_GCM_IV_BYTES = 12
 export const AES_GCM_TAG_BYTES = 16
 export const ENVELOPE_HEADER_BYTES = 73
 export const MAX_HEADER_READS = 0xffff_ffff
+export const TEXT_FORMATS = ['plain', 'source', 'markdown'] as const
 
 const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 const ID_PATTERN = /^[A-Za-z0-9]{32}$/
@@ -57,10 +58,11 @@ export class NyanbinError extends Error {
 
   /**
    * True when the request may have taken effect all the same: its answer got lost, could not be
-   * read, or was a failure from somewhere behind the address.
+   * read, or was a failure from somewhere behind the address. Only a 4xx is a refusal.
    */
   get uncertain(): boolean {
-    return this.code === 'NETWORK_ERROR' || this.code === 'INVALID_RESPONSE' || this.status === 408 || (this.status ?? 0) >= 500
+    if (this.status === undefined) return this.code === 'NETWORK_ERROR' || this.code === 'INVALID_RESPONSE'
+    return this.status < 400 || this.status === 408 || this.status >= 500
   }
 }
 
@@ -76,9 +78,11 @@ export type PrivateFile = {
   data: string
 }
 
+export type TextFormat = (typeof TEXT_FORMATS)[number]
+
 export type PrivatePayload = {
   kind: 'text'
-  format: 'plain' | 'source' | 'markdown'
+  format: TextFormat
   text: string
   files: PrivateFile[]
 }
@@ -97,6 +101,7 @@ export type EnvelopeHeader = Omit<ParsedEnvelope, 'ciphertext'>
 export type EncryptOptions = {
   id: string
   lifecycle: Lifecycle
+  /** The key of a note without a password. A password makes it unused: that note opens with the password alone. */
   secret?: Uint8Array | string
   password?: string
 }
@@ -105,12 +110,8 @@ export type DecryptOptions = Omit<EncryptOptions, 'lifecycle'> & {
   lifecycle?: { expiresAt: number; maxReads?: number; remainingReads?: number }
 }
 
-export type NyanbinLink = {
-  server: string
-  id: string
-  secret: Uint8Array
-}
-export type NyanbinReference = Omit<NyanbinLink, 'secret'> & { secret?: Uint8Array }
+/** What a link says about its note. A short link names it by a code, which `resolveShort` turns into the id. */
+export type NyanbinReference = { server: string; secret?: Uint8Array } & ({ id: string; code?: undefined } | { id?: undefined; code: string })
 
 function fail(code: NyanbinErrorCode, message: string): never {
   throw new NyanbinError(code, message)
@@ -165,12 +166,8 @@ export function encodeBase64Url(data: Uint8Array): string {
 }
 
 export function decodeBase64Url(value: string, options: { length?: number; label?: string } = {}): Uint8Array<ArrayBuffer> {
-  const label = options.label ?? 'value'
-  if (typeof value !== 'string' || value.length % 4 === 1 || !/^[A-Za-z0-9_-]*$/.test(value)) {
-    fail('INVALID_BASE64URL', `${label} must be canonical unpadded base64url`)
-  }
-  // The alphabet check above keeps every character code inside the table.
-  const output = new Uint8Array(Math.floor((value.length * 3) / 4))
+  // The check also keeps every character code inside the table.
+  const output = new Uint8Array(validateBase64Url(value, options))
   const whole = value.length - (value.length % 4)
   let offset = 0
   let index = 0
@@ -185,21 +182,10 @@ export function decodeBase64Url(value: string, options: { length?: number; label
     output[offset++] = bits & 0xff
   }
   if (index < value.length) {
-    // Two or three trailing characters carry one or two bytes. Their unused
-    // low bits must be zero, which makes the unpadded encoding canonical.
-    const first = BASE64URL_VALUES[value.charCodeAt(index)]!
+    // Two or three trailing characters carry one or two bytes.
     const second = BASE64URL_VALUES[value.charCodeAt(index + 1)]!
-    output[offset++] = (first << 2) | (second >>> 4)
-    let trailing = second & 15
-    if (index + 2 < value.length) {
-      const third = BASE64URL_VALUES[value.charCodeAt(index + 2)]!
-      output[offset++] = ((second & 15) << 4) | (third >>> 2)
-      trailing = third & 3
-    }
-    if (trailing !== 0) fail('INVALID_BASE64URL', `${label} has non-zero trailing bits`)
-  }
-  if (options.length !== undefined && output.length !== options.length) {
-    fail('INVALID_BASE64URL', `${label} must decode to ${options.length} bytes`)
+    output[offset++] = (BASE64URL_VALUES[value.charCodeAt(index)]! << 2) | (second >>> 4)
+    if (offset < output.length) output[offset] = (second << 4) | (BASE64URL_VALUES[value.charCodeAt(index + 2)]! >>> 2)
   }
   return output
 }
@@ -214,7 +200,8 @@ export function validateBase64Url(value: string, options: { length?: number; lab
     fail('INVALID_BASE64URL', `${label} must be canonical unpadded base64url`)
   }
   // Only the last character of a two- or three-character tail has unused low
-  // bits: four of them after two characters, two after three.
+  // bits: four of them after two characters, two after three. They must be
+  // zero, which makes the unpadded encoding canonical.
   const tail = value.length % 4
   if (tail !== 0 && (BASE64URL_VALUES[value.charCodeAt(value.length - 1)]! & (tail === 2 ? 15 : 3)) !== 0) {
     fail('INVALID_BASE64URL', `${label} has non-zero trailing bits`)
@@ -255,23 +242,38 @@ export function validateDeleteTokenHash(hash: unknown): asserts hash is string {
   }
 }
 
+const TERMINAL_OR_BIDI_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu
+const visible = (character: string) => `\\u{${character.codePointAt(0)!.toString(16).padStart(4, '0')}}`
+
+/** Shows terminal and bidirectional controls as visible escapes, line breaks and tabs included. */
+export function escapeTerminalLine(value: string): string {
+  return value.replace(TERMINAL_OR_BIDI_CONTROL, visible)
+}
+
+/** The same for text of several lines: tabs, line feeds, and the carriage returns of Windows line endings stay. */
+export function escapeTerminal(value: string): string {
+  return value.replace(TERMINAL_OR_BIDI_CONTROL, (character, index: number) =>
+    character === '\n' || character === '\t' || (character === '\r' && value[index + 1] === '\n') ? character : visible(character)
+  )
+}
+
 export const PORTABLE_FILENAME_BYTES = 255
 const WINDOWS_DEVICE_BASENAME = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\.|$)/i
-const TERMINAL_OR_BIDI_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u
+const FILENAME_FAULTS: ReadonlyArray<[reason: string, applies: (name: string) => boolean]> = [
+  ['it is empty', (name) => name === ''],
+  [`it is longer than ${PORTABLE_FILENAME_BYTES} bytes`, (name) => encoder.encode(name).length > PORTABLE_FILENAME_BYTES],
+  ['it contains a control or text direction character', (name) => escapeTerminalLine(name) !== name],
+  ['it contains a slash, a backslash or a colon', (name) => /[\\/:]/.test(name)],
+  ['it starts or ends with a dot or a space', (name) => /^[ .]|[ .]$/.test(name)],
+  ['Windows reserves it for a device', (name) => WINDOWS_DEVICE_BASENAME.test(name)],
+]
 const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 export function validatePortableFilename(name: unknown): asserts name is string {
-  if (
-    typeof name !== 'string' ||
-    name.length === 0 ||
-    encoder.encode(name).length > PORTABLE_FILENAME_BYTES ||
-    TERMINAL_OR_BIDI_CONTROL.test(name) ||
-    /[\\/:]/.test(name) ||
-    /^[ .]|[ .]$/.test(name) ||
-    WINDOWS_DEVICE_BASENAME.test(name)
-  ) {
-    fail('INVALID_PAYLOAD', 'private file name is not portable')
-  }
+  if (typeof name !== 'string') fail('INVALID_PAYLOAD', 'private file name is not a string')
+  const fault = FILENAME_FAULTS.find(([, applies]) => applies(name))
+  // The name may come from a stranger's note, so the message shows it cut and escaped.
+  if (fault) fail('INVALID_PAYLOAD', `the file name "${escapeTerminalLine(name.slice(0, PORTABLE_FILENAME_BYTES))}" is not portable: ${fault[0]}`)
 }
 
 export function validateMimeType(type: unknown): asserts type is string {
@@ -280,18 +282,20 @@ export function validateMimeType(type: unknown): asserts type is string {
   }
 }
 
+export function isTextFormat(value: unknown): value is TextFormat {
+  return TEXT_FORMATS.some((format) => format === value)
+}
+
 export function validatePayload(value: unknown): asserts value is PrivatePayload {
   if (!isRecord(value) || !hasOnlyKeys(value, ['kind', 'format', 'text', 'files'])) fail('INVALID_PAYLOAD', 'private payload has an invalid shape')
   if (value.kind !== 'text') fail('INVALID_PAYLOAD', 'private payload kind must be text')
-  if (value.format !== 'plain' && value.format !== 'source' && value.format !== 'markdown') {
-    fail('INVALID_PAYLOAD', 'private payload format is invalid')
-  }
+  if (!isTextFormat(value.format)) fail('INVALID_PAYLOAD', 'private payload format is invalid')
   if (typeof value.text !== 'string' || !Array.isArray(value.files)) fail('INVALID_PAYLOAD', 'private payload text or files are invalid')
   const names = new Set<string>()
   for (const file of value.files) {
     if (!isRecord(file) || !hasOnlyKeys(file, ['name', 'type', 'size', 'data'])) fail('INVALID_PAYLOAD', 'private file has an invalid shape')
     validatePortableFilename(file.name)
-    if (names.has(file.name)) fail('INVALID_PAYLOAD', 'private file names must be unique')
+    if (names.has(file.name)) fail('INVALID_PAYLOAD', `private file names must be unique, but two are "${file.name}"`)
     names.add(file.name)
     validateMimeType(file.type)
     if (!Number.isSafeInteger(file.size) || (file.size as number) < 0) fail('INVALID_PAYLOAD', 'private file size is invalid')
@@ -525,17 +529,22 @@ export async function hashDeleteToken(token: string): Promise<string> {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function serverOrigin(server: string): URL {
+function httpUrl(value: string, label: string): URL {
   let url: URL
   try {
-    url = new URL(server)
+    url = new URL(value)
   } catch (cause) {
-    throw new NyanbinError('INVALID_LINK', 'server must be an absolute HTTP(S) URL', { cause })
+    throw new NyanbinError('INVALID_LINK', `${label} must be an absolute HTTP(S) URL`, { cause })
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_LINK', 'server must use HTTP or HTTPS')
-  if (url.username || url.password || url.search || url.hash || (url.pathname !== '' && url.pathname !== '/')) {
-    fail('INVALID_LINK', 'server URL must be a bare HTTP(S) origin')
-  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_LINK', `${label} must use HTTP or HTTPS`)
+  if (url.username || url.password) fail('INVALID_LINK', `${label} must not contain credentials`)
+  return url
+}
+
+/** Reads the address of a server, which must be a bare HTTP(S) origin. */
+export function serverOrigin(server: string): URL {
+  const url = httpUrl(server, 'server')
+  if (url.search || url.hash || url.pathname !== '/') fail('INVALID_LINK', 'server URL must be a bare HTTP(S) origin')
   return url
 }
 
@@ -554,25 +563,12 @@ export function buildShortUrl(server: string, code: string): string {
   return url.toString()
 }
 
+/** Reads a note link or a short link. A query string is ignored: chats and mail programs add their own. */
 export function parseNoteReference(input: string): NyanbinReference {
-  let url: URL
-  try {
-    url = new URL(input)
-  } catch (cause) {
-    throw new NyanbinError('INVALID_LINK', 'note link must be an absolute URL', { cause })
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_LINK', 'note link must use HTTP or HTTPS')
-  if (url.username || url.password || url.search) fail('INVALID_LINK', 'note link must not contain credentials or a query string')
-  const match = /^\/note\/([A-Za-z0-9]{32})\/?$/.exec(url.pathname)
-  if (!match) fail('INVALID_LINK', 'note link path must be /note/{id}')
-  const id = match[1]!
-  validateId(id)
+  const url = httpUrl(input, 'note link')
+  const match = /^\/(?:note\/([A-Za-z0-9]{32})|s\/([0-9]{6}))\/?$/.exec(url.pathname)
+  if (!match) fail('INVALID_LINK', 'note link path must be /note/{id} or /s/{code}')
+  const [, id, code] = match
   const secret = url.hash === '' ? undefined : decodeBase64Url(url.hash.slice(1), { length: SECRET_BYTES, label: 'link secret' })
-  return { server: url.origin, id, ...(secret === undefined ? {} : { secret }) }
-}
-
-export function parseNoteLink(input: string): NyanbinLink {
-  const reference = parseNoteReference(input)
-  if (reference.secret === undefined) fail('INVALID_LINK', 'note link is missing its secret fragment')
-  return { ...reference, secret: reference.secret }
+  return { server: url.origin, ...(id === undefined ? { code } : { id }), ...(secret === undefined ? {} : { secret }) }
 }

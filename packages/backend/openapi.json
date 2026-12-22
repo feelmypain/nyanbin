@@ -831,6 +831,32 @@
           }
         }
       },
+      "CommitLifecycle": {
+        "type": "object",
+        "description": "The lifecycle that reserve returned, unchanged. For unlimited reads, `maxReads` is absent or null — never 0.\n",
+        "additionalProperties": false,
+        "required": [
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Expiry as milliseconds since the Unix epoch (uint64)."
+          },
+          "maxReads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 4294967295,
+            "description": "Maximum read count; absent or null means unlimited. Never 0."
+          }
+        }
+      },
       "CommitRequest": {
         "type": "object",
         "description": "Envelope commit for a prior reservation.",
@@ -853,7 +879,7 @@
             "description": "Opaque canonical base64url envelope produced by the published protocol implementation (versioned GitHub release package `nyanbin-<version>.tgz`, export `./shared/protocol`). Never plaintext.\n"
           },
           "lifecycle": {
-            "$ref": "#/components/schemas/Lifecycle"
+            "$ref": "#/components/schemas/CommitLifecycle"
           },
           "deleteTokenHash": {
             "type": "string",

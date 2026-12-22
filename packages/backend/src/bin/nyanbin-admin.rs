@@ -2,7 +2,7 @@ use std::{env, process::ExitCode, time::Duration};
 
 use nyanbin::{
     config::Config,
-    note::validate_id,
+    note::is_note_id,
     store::{Store, StoreError, Switch},
 };
 
@@ -146,7 +146,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
         }
         ["revoke", id, "--yes"] => {
-            if validate_id(id).is_err() {
+            if !is_note_id(id) {
                 return Err("note ID must be 32 base62 characters".to_string());
             }
             Ok(Command::Revoke {

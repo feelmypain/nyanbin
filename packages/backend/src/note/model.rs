@@ -4,7 +4,11 @@ use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
+use std::{fmt, marker::PhantomData};
 
 use crate::{
     config::{
@@ -14,7 +18,31 @@ use crate::{
     error::ApiError,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Reads a value that JSON has to spell as an object. Left to itself, serde
+/// also fills a struct from an array, taking its fields in order.
+pub fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Fields<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, fields: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(fields))
+        }
+    }
+
+    deserializer.deserialize_map(Fields(PhantomData))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Lifecycle {
     pub expires_at: u64,
@@ -42,6 +70,7 @@ pub struct ReserveResponse {
 pub struct CommitRequest {
     pub protocol: u8,
     pub envelope: String,
+    #[serde(deserialize_with = "object")]
     pub lifecycle: Lifecycle,
     pub delete_token_hash: String,
     #[serde(default)]
@@ -94,16 +123,12 @@ pub struct ShortResolveResponse {
     pub id: String,
 }
 
-pub fn validate_id(id: &str) -> Result<(), ApiError> {
-    if id.len() == NOTE_ID_LENGTH && id.bytes().all(is_base62) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_id",
-            "Note ID must be 32 base62 characters",
-        ))
-    }
+pub fn is_note_id(text: &str) -> bool {
+    text.len() == NOTE_ID_LENGTH && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+pub fn is_short_code(text: &str) -> bool {
+    text.len() == SHORT_CODE_LENGTH && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 pub fn validate_reserve(
@@ -311,21 +336,6 @@ fn random_text(random: &SystemRandom, alphabet: &[u8], length: usize) -> Result<
     Ok(text)
 }
 
-pub fn validate_short_code(code: &str) -> Result<(), ApiError> {
-    if code.len() == SHORT_CODE_LENGTH && code.bytes().all(|byte| byte.is_ascii_digit()) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_short_code",
-            "Short code must be 6 digits",
-        ))
-    }
-}
-
-fn is_base62(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-}
 fn is_lower_hex_hash(value: &str) -> bool {
     value.len() == 64
         && value
@@ -360,7 +370,7 @@ mod tests {
     fn ids_are_fixed_base62() {
         let id = generate_id(&SystemRandom::new()).unwrap();
         assert_eq!(id.len(), 32);
-        assert!(id.bytes().all(is_base62));
+        assert!(is_note_id(&id));
     }
 
     #[test]
@@ -415,8 +425,8 @@ mod tests {
     fn short_codes_are_fixed_six_digits() {
         let code = generate_short_code(&SystemRandom::new()).unwrap();
         assert_eq!(code.len(), 6);
-        assert!(validate_short_code(&code).is_ok());
-        assert!(validate_short_code("12345").is_err());
-        assert!(validate_short_code("12345a").is_err());
+        assert!(is_short_code(&code));
+        assert!(!is_short_code("12345"));
+        assert!(!is_short_code("12345a"));
     }
 }

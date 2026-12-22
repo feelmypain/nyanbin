@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import Ajv, { type ValidateFunction } from 'ajv'
 import { encodeBase64Url, hashDeleteToken, PROTOCOL_VERSION } from '../../packages/cli/src/shared/protocol'
-import { commitNote, SERVER, type ApiReservation } from '../utils'
+import { commitNote, reserveNote, SERVER, type ApiReservation } from '../utils'
 import { overOneConnection } from './connection'
 
 // The API contract is browser-independent; run it once, on Chromium.
@@ -198,6 +198,51 @@ test('duplicate delivery returns the documented reservation mismatch conflict', 
   await deleteReservationNote(reservation)
 })
 
+test('a commit may spell a missing read limit as null', async () => {
+  const reservation = await reserveNote(SERVER, { maxReads: 0 })
+  expect(reservation.lifecycle).not.toHaveProperty('maxReads')
+  const body = {
+    protocol: PROTOCOL_VERSION,
+    envelope: canonicalEnvelope(reservation, 89),
+    lifecycle: { ...reservation.lifecycle, maxReads: null },
+    deleteTokenHash: await hashDeleteToken(reservation.deleteToken),
+  }
+  expectValid('CommitRequest', body)
+  const response = await fetch(`${SERVER}/api/notes/${reservation.id}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  expect(response.status).toBe(201)
+  await deleteReservationNote(reservation)
+})
+
+test('a JSON array does not pass for the object with the same values', async () => {
+  const reservation = await reserveNote(SERVER)
+  const { expiresAt, maxReads } = reservation.lifecycle
+  const send = (method: string, path: string, body: unknown) =>
+    fetch(`${SERVER}/api/notes/${path}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const commit = {
+    protocol: PROTOCOL_VERSION,
+    envelope: canonicalEnvelope(reservation, 89),
+    lifecycle: reservation.lifecycle,
+    deleteTokenHash: await hashDeleteToken(reservation.deleteToken),
+  }
+  await expectError(await send('POST', 'reserve', [3600, 1]), 400, 'invalid_json')
+  await expectError(await send('PUT', reservation.id, Object.values(commit)), 400, 'invalid_json')
+  const nested = { ...commit, lifecycle: [expiresAt, maxReads] }
+  await expectError(await send('PUT', reservation.id, nested), 400, 'invalid_json')
+  expect((await send('PUT', reservation.id, commit)).status).toBe(201)
+  for (const [method, path] of [['DELETE', reservation.id], ['POST', `${reservation.id}/short`]] as const) {
+    await expectError(await send(method, path, [reservation.deleteToken]), 400, 'invalid_json')
+  }
+  await deleteReservationNote(reservation)
+})
+
 test('a body that is far too large gets its answer, and the connection stays usable', async () => {
   const answers = await overOneConnection(SERVER, [
     { method: 'POST', path: '/api/notes/reserve', body: ' '.repeat(3_000_000) },
@@ -274,6 +319,9 @@ test('error responses carry exactly {code, message} with enumerated codes', asyn
 
   await expectError(await fetch(`${SERVER}/api/notes/${randomId()}`), 404, 'note_not_found')
   await expectError(await fetch(`${SERVER}/api/short/!!!`), 400, 'invalid_short_code')
+  // A percent-encoded byte that is not text.
+  await expectError(await fetch(`${SERVER}/api/notes/%FF`), 400, 'invalid_id')
+  await expectError(await fetch(`${SERVER}/api/short/%FF`), 400, 'invalid_short_code')
   await expectError(await fetch(`${SERVER}/api/nope`), 404, 'route_not_found')
   await expectError(
     await fetch(`${SERVER}/api/notes/reserve`, { method: 'PATCH' }),

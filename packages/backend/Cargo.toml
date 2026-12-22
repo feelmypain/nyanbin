@@ -7,20 +7,8 @@ rust-version = "1.85"
 license = "MIT"
 default-run = "nyanbin"
 
-[lib]
-name = "nyanbin"
-path = "src/lib.rs"
-
-[[bin]]
-name = "nyanbin"
-path = "src/main.rs"
-
-[[bin]]
-name = "nyanbin-admin"
-path = "src/bin/nyanbin-admin.rs"
-
 [dependencies]
-axum = { version = "0.8", features = ["json"] }
+axum = "0.8"
 base64 = "0.22"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server-graceful", "tokio"] }

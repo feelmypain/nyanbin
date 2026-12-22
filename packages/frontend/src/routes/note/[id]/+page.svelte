@@ -1,117 +1,181 @@
 <script lang="ts">
 	import { API, NyanbinError, SECRET_BYTES, decodeBase64Url, decryptPayload, validateId, type NoteInfo, type PrivatePayload } from 'nyanbin/shared'
-	import { onMount } from 'svelte'
-	import { locale, t } from 'svelte-intl-precompile'
-	import { brandName } from '$lib/stores/status'
+	import { onDestroy, untrack } from 'svelte'
+	import { page } from '$app/state'
+	import { Failure, retryHint } from '$lib/failure.svelte'
+	import { locale, t } from '$lib/i18n'
+	import { leaving } from '$lib/leaving.svelte'
+	import { brandName } from '$lib/status'
 	import Button from '$lib/ui/Button.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
+	import Outcome from '$lib/ui/Outcome.svelte'
 	import ShowNote from '$lib/ui/ShowNote.svelte'
 	import TextInput from '$lib/ui/TextInput.svelte'
-	import { formatExpiry, retryHint } from '$lib/utils'
-	import type { PageData } from './$types'
-	interface Props { data: PageData }
-	let { data }: Props = $props()
-	let revealPhase = $state<'loading' | 'gate' | 'revealing' | 'decrypting' | 'shown' | 'missing' | 'invalid' | 'error'>('loading')
-	let info = $state<NoteInfo | null>(null)
-	let payload = $state<PrivatePayload | null>(null)
-	let secret = $state<Uint8Array | null>(null)
+	import { focus, formatExpiry, insecure } from '$lib/utils'
+
+	type Link = { id: string; secret?: Uint8Array }
+	type Note = NoteInfo & { id: string }
+	type View =
+		| { state: 'loading' }
+		| { state: 'invalid' }
+		| { state: 'missing' }
+		| { state: 'insecure' }
+		/** The server could not be asked about the note. Nothing was spent. */
+		| { state: 'unknown'; failure: Failure }
+		/** `failure`: the last try was turned away before it counted. */
+		| { state: 'gate'; note: Note; failure?: Failure }
+		| { state: 'opening'; note: Note; stage: 'revealing' | 'decrypting' }
+		/** The envelope is here and may be the only copy, but what the visitor has does not open it. */
+		| { state: 'locked'; note: Note; envelope: string }
+		| { state: 'opened'; payload: PrivatePayload; last: boolean }
+		/** The reveal failed, and may have been spent all the same. */
+		| { state: 'failed'; note: Note; failure: Failure }
+	let view = $state.raw<View>({ state: 'loading' })
 	let password = $state('')
-	let error = $state('')
-	let retryMode = $state<'info' | 'reveal' | null>(null)
-	let consumedFailure = $state(false)
+
+	// The address can change under the page, when the complete link is pasted over a truncated one.
+	let link = $derived.by((): Link | undefined => {
+		const id = page.params.id ?? ''
+		const secret = page.url.hash.slice(1)
+		try {
+			validateId(id)
+			return { id, ...(secret && { secret: decodeBase64Url(secret, { length: SECRET_BYTES }) }) }
+		} catch {
+			// A mistyped or truncated address is an incomplete link, not a server failure.
+		}
+	})
+	$effect(() => {
+		const target = link
+		untrack(() => {
+			const fetched = (view.state === 'opening' || view.state === 'locked') && view.note.id === target?.id
+			if (!fetched) void load(target)
+			else if (view.state === 'locked') void decrypt(view.note, view.envelope, password)
+		})
+	})
+
+	const isLimited = ({ lifecycle }: Note) => lifecycle.maxReads !== undefined
 	// A bare link opens only with the password, and a password note needs it whatever the link
 	// carries. A link-secret note does not: only some v1.4.0 links also had a password, so that
 	// field stays folded away, where password managers do not fill it.
-	let passwordRequired = $derived(!secret || info?.passwordProtected === true)
+	const needsPassword = (note: Note) => !link?.secret || note.passwordProtected
+	const isMissing = (cause: unknown) => cause instanceof NyanbinError && cause.code === 'note_not_found'
 
-	const isMissing = (cause: unknown) => cause instanceof NyanbinError && (cause.code === 'note_not_found' || cause.status === 404)
-	const isRateLimited = (cause: unknown): cause is NyanbinError => cause instanceof NyanbinError && cause.status === 429
+	$effect(() => {
+		const spent = (view.state === 'opening' || view.state === 'locked') && isLimited(view.note)
+		leaving.guard(spent ? 'opening' : null)
+	})
+	onDestroy(() => leaving.guard(null))
 
-	async function loadInfo() {
-		error = ''
-		retryMode = null
-		consumedFailure = false
-		revealPhase = 'loading'
+	// Each step ends only in the view that it began with. An answer that comes after the visitor
+	// moved on finds another view, and is dropped.
+	async function load(target = link) {
+		if (!target) return void (view = { state: 'invalid' })
+		if (insecure) return void (view = { state: 'insecure' })
+		const loading = (view = { state: 'loading' })
+		let next: View
 		try {
-			info = await API.info(data.id)
-			// A bare link can only decrypt a password-protected note; anything else is unusable.
-			if (!secret && !info.passwordProtected) {
-				revealPhase = 'invalid'
-				return
-			}
-			revealPhase = 'gate'
+			const note = { id: target.id, ...(await API.info(target.id)) }
+			// A bare link opens nothing but a note with a password.
+			next = target.secret || note.passwordProtected ? { state: 'gate', note } : { state: 'invalid' }
 		} catch (cause) {
-			if (cause instanceof NyanbinError && cause.code === 'INVALID_ID') {
-				revealPhase = 'invalid'
-				return
-			}
-			revealPhase = isMissing(cause) ? 'missing' : 'error'
-			error = isRateLimited(cause) ? $t('show.errors.rate_limited', { values: { retry: retryHint(cause.retryAfter) } }) : $t('show.errors.info')
-			retryMode = revealPhase === 'error' ? 'info' : null
-			requestAnimationFrame(() => document.querySelector<HTMLElement>('#reveal-error-title')?.focus())
+			next = isMissing(cause) ? { state: 'missing' } : { state: 'unknown', failure: new Failure(cause) }
 		}
+		if (view === loading) view = next
 	}
 
-	onMount(async () => {
-		// A mistyped or truncated address is an incomplete link, not a server failure.
-		try {
-			validateId(data.id)
-		} catch {
-			revealPhase = 'invalid'
-			return
-		}
-		const hash = window.location.hash.slice(1)
-		if (hash !== '') {
-			try {
-				secret = decodeBase64Url(hash, { length: SECRET_BYTES, label: 'link secret' })
-			} catch {
-				revealPhase = 'invalid'
-				return
-			}
-		}
-		await loadInfo()
-	})
-
-	async function reveal(event: SubmitEvent) {
+	async function open(event: SubmitEvent) {
 		event.preventDefault()
-		if (!info) return
-		if (passwordRequired && password === '') {
-			error = $t('show.errors.password_required')
+		// As submitted: the field can change while the server answers.
+		const entered = password
+		if (view.state === 'locked') return decrypt(view.note, view.envelope, entered)
+		if (view.state !== 'gate') return
+		const { note } = view
+		const revealing = (view = { state: 'opening', note, stage: 'revealing' })
+		let envelope: string
+		try {
+			envelope = (await API.reveal(note.id)).envelope
+		} catch (cause) {
+			if (view !== revealing) return
+			const failure = new Failure(cause)
+			if (isMissing(cause)) view = { state: 'missing' }
+			else view = { state: failure.status === 429 ? 'gate' : 'failed', note, failure }
 			return
 		}
-		error = ''
+		if (view === revealing) await decrypt(note, envelope, entered)
+	}
+
+	async function decrypt(note: Note, envelope: string, password: string) {
+		const decrypting = (view = { state: 'opening', note, stage: 'decrypting' })
+		const { expiresAt, maxReads, remainingReads } = note.lifecycle
+		let next: View
 		try {
-			revealPhase = 'revealing'
-			const response = await API.reveal(data.id)
-			revealPhase = 'decrypting'
-			payload = await decryptPayload(response.envelope, { id: data.id, ...(secret ? { secret } : {}), password, lifecycle: { expiresAt: info.lifecycle.expiresAt, ...(info.lifecycle.maxReads === undefined ? {} : { maxReads: info.lifecycle.maxReads }) } })
-			revealPhase = 'shown'
-			requestAnimationFrame(() => document.querySelector<HTMLElement>('#note-title')?.focus())
-		} catch (cause) {
-			const consumedDuringDecrypt = revealPhase === 'decrypting'
-			// The server refuses a throttled reveal before it counts a read, so the gate stays usable.
-			if (!consumedDuringDecrypt && isRateLimited(cause)) {
-				error = $t('show.errors.rate_limited', { values: { retry: retryHint(cause.retryAfter) } })
-				revealPhase = 'gate'
-				return
-			}
-			if (consumedDuringDecrypt) error = $t('show.errors.decrypt_consumed')
-			else if (isMissing(cause)) error = $t('show.errors.consumed')
-			else if (cause instanceof NyanbinError && cause.code === 'NETWORK_ERROR') error = $t('show.errors.network')
-			else error = $t('show.errors.reveal_consumed')
-			consumedFailure = consumedDuringDecrypt
-			const mayHaveReads = info.lifecycle.remainingReads === undefined || info.lifecycle.remainingReads > 1
-			retryMode = isMissing(cause) ? null : consumedDuringDecrypt && !mayHaveReads ? null : 'reveal'
-			revealPhase = 'error'
-			requestAnimationFrame(() => document.querySelector<HTMLElement>('#reveal-error-title')?.focus())
+			const payload = await decryptPayload(envelope, { id: note.id, secret: link?.secret, password, lifecycle: { expiresAt, maxReads } })
+			next = { state: 'opened', payload, last: remainingReads === 1 }
+		} catch {
+			next = { state: 'locked', note, envelope }
 		}
+		if (view === decrypting) view = next
 	}
 </script>
 <svelte:head><title>{$t('show.page_title')} — {$brandName}</title></svelte:head>
-{#if revealPhase === 'loading'}<div class="center" role="status" aria-live="polite"><Loader/> {$t('common.loading')}</div>
-{:else if revealPhase === 'missing'}<section class="empty panel"><span class="sleeping" aria-hidden="true">ᓚᘏᗢ ᶻ 𝗓 𐰁</span><h1>{$t('show.missing_title')}</h1><p>{$t('show.missing_body')}</p><a href="/">{$t('show.create_new')}</a></section>
-{:else if revealPhase === 'invalid'}<section class="empty panel"><h1>{$t('show.invalid_title')}</h1><p>{$t('show.invalid_body')}</p><a href="/">{$t('show.create_new')}</a></section>
-{:else if revealPhase === 'shown' && payload}<ShowNote {payload}/>
-{:else if revealPhase === 'error'}<section class="empty panel" aria-labelledby="reveal-error-title"><h1 id="reveal-error-title" tabindex="-1">{consumedFailure ? $t('show.consumed_error_title') : $t('show.error_title')}</h1><p class="notice error" role="alert">{error || $t('show.errors.info')}</p>{#if retryMode === 'info'}<Button type="button" onclick={loadInfo}>{$t('show.retry_info')}</Button>{:else if retryMode === 'reveal'}<p>{$t('show.retry_consumed_help')}</p><Button type="button" onclick={loadInfo}>{$t('show.retry_reveal')}</Button>{/if}<a href="/">{$t('show.create_new')}</a></section>
-{:else}<section class="gate panel" data-testid="reveal-gate" aria-labelledby="gate-title"><header><div><span class="eyebrow">{$t('show.eyebrow')}</span><h1 id="gate-title">{$t('show.gate_title')}</h1></div><span class="cat" aria-hidden="true">/ᐠ - ˕ -マ</span></header><p class="notice warning">{$t('show.consume_warning')}</p>{#if info}<dl data-testid="note-lifecycle"><div><dt>{$t('show.expires')}</dt><dd>{formatExpiry(info.lifecycle.expiresAt, $locale)}</dd></div>{#if info.lifecycle.remainingReads !== undefined}<div><dt>{$t('show.remaining')}</dt><dd>{info.lifecycle.remainingReads}</dd></div>{/if}</dl>{/if}{#if error}<p class="notice error" role="alert">{error}</p>{/if}<form onsubmit={reveal}>{#if passwordRequired}<TextInput id="show-note-password" data-testid="show-note-password" type="password" reveal autocomplete="current-password" required label={$t('show.password_required_label')} help={$t('show.password_required_help')} bind:value={password}/>{:else}<details class="legacy-password"><summary data-testid="show-note-password-toggle">{$t('show.password_optional')}</summary><TextInput id="show-note-password" data-testid="show-note-password" type="password" reveal autocomplete="off" label={$t('common.password')} help={$t('show.password_help')} bind:value={password}/></details>{/if}<Button data-testid="show-note-button" variant="primary" type="submit" disabled={revealPhase === 'revealing' || revealPhase === 'decrypting'}>{#if revealPhase === 'revealing'}<Loader/> {$t('show.revealing')}{:else if revealPhase === 'decrypting'}<Loader/> {$t('show.decrypting')}{:else}{$t('show.reveal')}{/if}</Button></form><p class="help">{!secret ? $t('show.password_shared_help') : $t('show.fragment_help')}</p></section>{/if}
-<style>.center { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }.empty, .gate { max-width: 42rem; margin-inline: auto; padding: var(--space-5); }.empty { display: grid; gap: var(--space-4); text-align: center; }.sleeping { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }.gate header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.cat { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }dl { display: grid; grid-template-columns: 1fr 1fr; margin-block: var(--space-4); border-block: 1px solid var(--border); }dl div { padding: var(--space-3); }dt { color: var(--ink-muted); font-size: var(--text-sm); }dd { margin: 0; font-weight: 700; }form { display: grid; gap: var(--space-4); }form > :global(button) { width: 100%; }.legacy-password { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }.legacy-password[open] { padding-bottom: var(--space-4); }.legacy-password summary { min-height: 2.75rem; cursor: pointer; color: var(--ink-soft); font-weight: 700; }.legacy-password[open] summary { margin-bottom: var(--space-3); }.gate > .help { margin-top: var(--space-4); }@media (max-width: 30rem) { .empty, .gate { padding: var(--space-4); } .cat { display: none; } dl { grid-template-columns: 1fr; } }</style>
+{#if view.state === 'loading'}
+	<div class="center" role="status"><Loader/> {$t('common.loading')}</div>
+{:else if view.state === 'invalid'}
+	<Outcome title={$t('show.invalid_title')} body={$t('show.invalid_body')}/>
+{:else if view.state === 'missing'}
+	<Outcome asleep title={$t('show.missing_title')} body={$t('show.missing_body')}/>
+{:else if view.state === 'insecure'}
+	<Outcome title={$t('show.error_title')}><p class="notice error" role="alert">{$t('common.insecure')}</p></Outcome>
+{:else if view.state === 'unknown'}
+	<Outcome title={$t('show.error_title')}>
+		<p class="notice error" role="alert">{view.failure.status === 429 ? $t('show.errors.rate_limited', { retry: $retryHint(view.failure) }) : $t('show.errors.info')}</p>
+		<Button type="button" onclick={() => load()}>{$t('common.retry')}</Button>
+	</Outcome>
+{:else if view.state === 'failed'}
+	<Outcome title={$t('show.error_title')}>
+		{#if isLimited(view.note)}
+			<p class="notice error" role="alert">{view.failure.code === 'NETWORK_ERROR' ? $t('show.errors.network') : $t('show.errors.reveal_consumed')}</p>
+			<p>{$t('show.retry_consumed_help')}</p>
+			<Button type="button" onclick={() => load()}>{$t('show.retry_reveal')}</Button>
+		{:else}
+			<p class="notice error" role="alert">{$t('show.errors.unlimited')}</p>
+			<Button type="button" onclick={() => load()}>{$t('common.retry')}</Button>
+		{/if}
+	</Outcome>
+{:else if view.state === 'opened'}
+	<ShowNote payload={view.payload} last={view.last}/>
+{:else}
+	{@const { state, note } = view}
+	{@const limited = isLimited(note)}
+	<section class="gate panel" data-testid="reveal-gate" aria-labelledby="gate-title">
+		<header>
+			<div><span class="eyebrow">{$t('show.eyebrow')}</span><h1 id="gate-title" {@attach focus}>{$t('show.gate_title')}</h1></div>
+			<span class="cat" aria-hidden="true">/ᐠ - ˕ -マ</span>
+		</header>
+		{#if state === 'locked'}<p class="notice error" role="alert" {@attach focus}>{needsPassword(note) ? $t('show.locked_password') : $t('show.locked_link')}</p>
+		{:else if limited}<p class="notice warning">{$t('show.consume_warning')}</p>{/if}
+		<dl data-testid="note-lifecycle">
+			<div><dt>{$t('common.expires')}</dt><dd>{formatExpiry(note.lifecycle.expiresAt, $locale)}</dd></div>
+			{#if note.lifecycle.remainingReads !== undefined && state !== 'locked'}<div><dt>{$t('show.remaining')}</dt><dd>{note.lifecycle.remainingReads}</dd></div>{/if}
+		</dl>
+		{#if view.state === 'gate' && view.failure}<p class="notice error" role="alert" {@attach focus}>{$t(limited ? 'show.errors.rate_limited' : 'common.rate_limited', { retry: $retryHint(view.failure) })}</p>{/if}
+		<form onsubmit={open}>
+			<fieldset disabled={state === 'opening'}>
+				{#if needsPassword(note)}
+					<TextInput id="show-note-password" data-testid="show-note-password" type="password" autocomplete="current-password" required label={$t('common.password')} help={$t('show.password_required_help')} bind:value={password}/>
+				{:else}
+					<details class="legacy-password">
+						<summary data-testid="show-note-password-toggle">{$t('show.password_optional')}</summary>
+						<TextInput id="show-note-password" data-testid="show-note-password" type="password" autocomplete="off" label={$t('common.password')} help={$t('show.password_help')} bind:value={password}/>
+					</details>
+				{/if}
+				<Button data-testid="show-note-button" variant="primary" type="submit">
+					{#if view.state === 'opening'}<Loader/> {view.stage === 'decrypting' ? $t('show.decrypting') : limited ? $t('show.revealing') : $t('common.loading')}
+					{:else}{limited && state === 'gate' ? $t('show.reveal') : $t('show.open')}{/if}
+				</Button>
+			</fieldset>
+		</form>
+		<p class="help">{link?.secret ? $t('show.fragment_help') : $t('show.password_shared_help')}</p>
+	</section>
+{/if}
+<style>.center { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }.gate { max-width: 42rem; margin-inline: auto; padding: var(--space-5); }.gate header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.cat { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }dl { display: grid; grid-template-columns: 1fr 1fr; margin-block: var(--space-4); border-block: 1px solid var(--border); }dl div { padding: var(--space-3); }dt { color: var(--ink-muted); font-size: var(--text-sm); }dd { margin: 0; font-weight: 700; }fieldset { display: grid; gap: var(--space-4); }fieldset > :global(button) { width: 100%; }.legacy-password { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }.legacy-password[open] { padding-bottom: var(--space-4); }.legacy-password summary { min-height: 2.75rem; cursor: pointer; color: var(--ink-soft); font-weight: 700; }.legacy-password[open] summary { margin-bottom: var(--space-3); }.gate > .help { margin-top: var(--space-4); }@media (max-width: 30rem) { .gate { padding: var(--space-4); } .cat { display: none; } dl { grid-template-columns: 1fr; } }</style>

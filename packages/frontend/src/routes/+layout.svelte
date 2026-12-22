@@ -1,24 +1,20 @@
 <script lang="ts">
-	import { onMount } from 'svelte'
-	import { get } from 'svelte/store'
-	import { locale, t } from 'svelte-intl-precompile'
+	import { onMount, type Snippet } from 'svelte'
 	import '../app.css'
-	import { brandName, init } from '$lib/stores/status'
+	import { locale, t } from '$lib/i18n'
+	import { brandName, loadStatus } from '$lib/status'
 	import Footer from '$lib/views/Footer.svelte'
 	import Header from '$lib/views/Header.svelte'
-	interface Props { children?: import('svelte').Snippet }
+	interface Props { children: Snippet }
 	let { children }: Props = $props()
-	onMount(() => {
-		void init()
-		const update = (value: string) => {
-			document.documentElement.lang = value
-			document.documentElement.dir = /^(ar|fa|he|ur)(-|$)/i.test(value) ? 'rtl' : 'ltr'
-			// Kana and CJK headings need the display face's full set, about a hundred chunks that
-			// the browser fetches only for the characters on screen. Other locales never load it.
-			if (/^(ja|zh)(-|$)/i.test(value)) void import('@fontsource/m-plus-rounded-1c/700.css')
-		}
-		update(get(locale))
-		return locale.subscribe(update)
+	let main: HTMLElement
+	onMount(loadStatus)
+	$effect(() => {
+		document.documentElement.lang = $locale
+		document.documentElement.dir = $locale === 'ar' ? 'rtl' : 'ltr'
+		// Kana and CJK headings need the display face's full set, about a hundred chunks that
+		// the browser fetches only for the characters on screen. Other locales never load it.
+		if (/^(ja|zh)/.test($locale)) void import('@fontsource/m-plus-rounded-1c/700.css')
 	})
 	// A file dropped where no page takes it would replace the app with the file, and with it
 	// anything not yet saved, like a link that is only shown once. Pages that accept files
@@ -28,9 +24,14 @@
 		event.preventDefault()
 		event.dataTransfer.dropEffect = 'none'
 	}
+	/** Without the link's own way of moving the focus, which would put `#main` where the address holds a note's secret. */
+	function skipToContent(event: MouseEvent) {
+		event.preventDefault()
+		main.focus()
+	}
 </script>
 <svelte:window ondragover={refuseFileDrop} ondrop={refuseFileDrop}/>
 <svelte:head><title>{$brandName} — encrypted sharing</title><meta name="description" content="Share encrypted notes and files with a link secret that stays in your browser."/><meta name="referrer" content="no-referrer"/><link rel="icon" href="/favicon.svg"/></svelte:head>
-<a class="skip-link" href="#main">{$t('nav.skip')}</a>
-<div class="shell"><Header /><main id="main">{@render children?.()}</main><Footer /></div>
+<a class="skip-link" href="#main" onclick={skipToContent}>{$t('nav.skip')}</a>
+<div class="shell"><Header/><main id="main" tabindex="-1" bind:this={main}>{@render children()}</main><Footer/></div>
 <style>.shell { width: min(calc(100% - 2 * var(--space-5)), 70rem); margin-inline: auto; } main { min-height: 60vh; } @media (max-width: 30rem) { .shell { width: min(calc(100% - 2 * var(--space-4)), 70rem); } }</style>

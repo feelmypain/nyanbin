@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { apiInfo, errorCodes, operations, type SchemaDoc } from '$lib/api-docs'
-	import { brandName } from '$lib/stores/status'
+	import { brandName } from '$lib/status'
 </script>
 
 <svelte:head><title>API reference — {$brandName}</title><meta name="description" content="Human-readable reference for the Nyanbin zero-knowledge note API." /></svelte:head>

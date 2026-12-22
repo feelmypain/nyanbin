@@ -9,7 +9,14 @@
 		"retry": "Try again",
 		"retry_when": "Try again {when}.",
 		"retry_later": "Try again later.",
-		"working": "Working…"
+		"retry_now": "You can try again now.",
+		"working": "Working…",
+		"rate_limited": "Too many requests from your network right now. {retry}",
+		"instance_unavailable": "This Nyanbin instance is unavailable.",
+		"insecure": "This page was not opened over HTTPS, so the browser has turned off the encryption Nyanbin needs. Open it with an https:// address.",
+		"preview": "Preview",
+		"expires": "Expires",
+		"short_link": "Short link"
 	},
 	"nav": {
 		"label": "Main navigation",
@@ -30,8 +37,18 @@
 		"pink": "Pink"
 	},
 	"leave": {
-		"title": "Leave your secret link?",
-		"body": "This page is the only place this link is shown. Copy or save it first if you still need it. It cannot be recovered later.",
+		"link": {
+			"title": "Leave your secret link?",
+			"body": "This page is the only place this link is shown. Copy or save it first if you still need it. It cannot be recovered later."
+		},
+		"sealing": {
+			"title": "Leave before the link is ready?",
+			"body": "The note is still being created. If you leave now, its link is never shown."
+		},
+		"opening": {
+			"title": "Leave before the note is open?",
+			"body": "One reveal is already used. If you leave now, it is lost."
+		},
 		"stay": "Stay on this page",
 		"confirm": "Leave without saving"
 	},
@@ -46,11 +63,6 @@
 		"source": "Source",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, =1 {1 minute} other {# minutes}}",
-		"hours": "{count, plural, =1 {1 hour} other {# hours}}",
-		"days": "{count, plural, =1 {1 day} other {# days}}"
-	},
 	"create": {
 		"eyebrow": "Private sharing, without the fuss",
 		"title": "Tuck a note into the {color} box.",
@@ -60,10 +72,9 @@
 			"green": "green",
 			"pink": "pink"
 		},
-		"intro": "Write, attach, and encrypt in this browser. The server receives only the encrypted envelope, its expiry, and its reveal limit.",
+		"intro": "Write, attach, and encrypt in this browser. The server receives the encrypted envelope, its expiry, and its reveal limit.",
 		"format": "Text format",
 		"edit": "Edit",
-		"preview": "Preview",
 		"preview_empty": "Your preview will appear here.",
 		"text_label": "Note",
 		"text_help": "Text, formatting choice, and attachment details are encrypted together.",
@@ -79,7 +90,6 @@
 		"password_help": "The link carries no secret, so only this password can decrypt the note. Share the password separately.",
 		"how_title": "How the sealed envelope works",
 		"how_body": "Nyanbin first reserves an ID with an exact expiry and reveal limit. Your browser then encrypts the note with AES-256-GCM, binds the ID, expiry, and reveal limit to it as authenticated data, and uploads the result. Anyone with the complete link, and the password if one is set, can reveal it.",
-		"files_count": "{count, plural, one {# attachment} other {# attachments}}",
 		"envelope_size": "Encrypted envelope: {bytes}",
 		"limit": "Server envelope limit: {bytes}",
 		"over_limit": "Over by {overage}. Largest contributor: {name}.",
@@ -92,26 +102,24 @@
 			"uploading": "Uploading envelope…"
 		},
 		"errors": {
-			"empty": "Add text or an attachment first.",
-			"status": "This Nyanbin instance is unavailable. Your draft remains in this browser.",
 			"expiry": "Choose an expiry within this instance's limit.",
 			"reads": "Choose a reveal count within this instance's limit.",
 			"too_large": "The encrypted envelope is larger than this instance allows. Remove an attachment or shorten the note.",
-			"too_large_detail": "The encrypted envelope exceeds the server limit by {overage}. Largest contributor: {name}.",
 			"network": "The server could not be reached. Your draft remains here; please try again.",
 			"failed": "The note could not be created. Your draft has not been cleared.",
 			"rate_limited": "Your network has reached this instance's limit for new notes. Your draft remains here. {retry}",
 			"storage_pressure": "This instance is nearly out of storage. Try a smaller note, or try again later. Your draft remains here.",
 			"writes_disabled": "The operator has paused new notes on this instance. Your draft remains here; try again later.",
 			"unavailable": "This instance is temporarily unavailable. Your draft remains here; try again in a moment.",
-			"password": "Enter a password to protect the note.",
-			"file_name": "An attachment name is not valid. Rename the file and add it again.",
-			"duplicate_files": "Attachment names must be unique. Remove or rename the duplicate “{name}”."
+			"file_name": "“{name}” is not a valid attachment name. Rename the file and add it again.",
+			"file_unreadable": "“{name}” could not be read. Remove it and add it again.",
+			"too_slow": "The upload took longer than the server allows. Your draft remains here. Try a smaller note or a faster connection."
 		},
 		"page_title": "Create an encrypted note",
 		"meta_description": "Share encrypted notes and attachments with an expiring secret link.",
 		"password_required": "Enter a password or turn password protection off.",
-		"loading_instance": "Loading this instance’s limits and capabilities…"
+		"loading_instance": "Loading this instance’s limits and capabilities…",
+		"draft_kept": "Your draft remains in this browser."
 	},
 	"files": {
 		"add": "Add attachments",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "Sealed and ready",
-		"title": "Your secret link is ready.",
+		"title": "Your link is ready.",
 		"bearer_warning": "Anyone who has this complete URL can consume a reveal and try to decrypt the note.",
-		"share_link": "Complete secret link",
+		"share_link": "Complete link",
 		"copy": "Copy link",
 		"copied": "Copied",
 		"copy_failed": "Clipboard access failed. Select and copy the complete link manually.",
 		"open": "Open reveal page",
-		"qr_label": "QR code containing the complete secret link",
-		"qr_caption": "Generated locally. The QR code holds the same secret as the link.",
-		"expires": "Expires",
+		"qr_label": "QR code containing the complete link",
+		"qr_caption": "Generated locally. The QR code holds the complete link.",
 		"reads": "Reveal limit",
 		"unlimited_reads": "No limit",
 		"revoke_summary": "Creator controls",
@@ -142,11 +149,9 @@
 		"revoked_title": "Note revoked.",
 		"revoked_body": "The encrypted envelope is no longer available from the server.",
 		"create_another": "Create another note",
-		"short_summary": "Short link",
 		"short_help": "Create a short /s/ code for this note. Only password-protected notes can have one, because short codes can be guessed and the password keeps the note sealed.",
 		"short_create": "Create short link",
 		"short_failed": "The short link could not be created. The server may be unavailable; try again later.",
-		"short_rate_limited": "The short link could not be created because your network sent too many requests. {retry}",
 		"short_link": "Short link (no secret included)"
 	},
 	"show": {
@@ -154,54 +159,52 @@
 		"eyebrow": "Sealed note found",
 		"gate_title": "Ready when you are.",
 		"consume_warning": "The server consumes one reveal before this browser decrypts the note. A wrong password, damaged link, or closed tab can still spend it.",
-		"expires": "Expires",
 		"remaining": "Reveals remaining",
 		"password_optional": "Did the sender also give you a password?",
 		"password_help": "Only some older links need a password as well. Leave this blank unless the sender gave you one.",
-		"password_required_label": "Password",
 		"password_required_help": "This note is sealed with a password. Enter it to decrypt.",
 		"password_shared_help": "This link carries no secret. Only the password, shared separately by the sender, can decrypt the note.",
 		"reveal": "Consume one reveal and decrypt",
+		"open": "Decrypt the note",
 		"revealing": "Consuming one reveal…",
 		"decrypting": "Decrypting locally…",
+		"locked_password": "This password does not open the note. The encrypted note is still in this browser, so you can try again without using another reveal. Keep this page open.",
+		"locked_link": "This link does not open the note, so it is probably damaged. The encrypted note is still in this browser. Paste the complete link into this tab's address bar to try again without using another reveal. Keep this page open.",
 		"fragment_help": "The link secret stays after # in this page address and is not sent with normal HTTP requests.",
 		"missing_title": "This note is sleeping elsewhere.",
 		"missing_body": "It may have expired, been consumed, been revoked, or never existed.",
 		"invalid_title": "This secret link is incomplete.",
 		"invalid_body": "Ask the sender for the complete URL, including the fragment after #.",
 		"error_title": "The note could not be opened.",
-		"consumed_error_title": "A reveal was consumed, but decryption failed.",
-		"retry_info": "Retry note information",
 		"retry_consumed_help": "If the sender allowed more than one reveal, check availability before trying again. Each attempt consumes another reveal.",
 		"retry_reveal": "Check availability before retrying",
 		"create_new": "Create a new encrypted note",
 		"decrypted": "Decrypted in this browser",
 		"title": "Your note",
+		"last_copy": "That was the last reveal. The server has deleted the note, so this page holds the only copy.",
 		"copy_text": "Copy text",
 		"copy_failed": "Clipboard access failed. Select and copy the note text manually.",
 		"attachments": "Attachments ({count})",
-		"preview": "Preview",
 		"close_preview": "Close preview",
+		"preview_failed": "This file cannot be shown here. Download it instead.",
 		"download": "Download",
 		"errors": {
 			"info": "The note information could not be loaded. No reveal was consumed.",
-			"decrypt_consumed": "The note could not be decrypted, and this reveal is already consumed. Check the password or the complete link with the sender.",
-			"consumed": "The note is no longer available. It may have expired, been revoked, or reached its reveal limit.",
 			"network": "The connection failed during the reveal, and the server may already have consumed it. Ask the sender before retrying a single-reveal note.",
 			"rate_limited": "Too many requests from your network right now. No reveal was consumed. {retry}",
 			"reveal_consumed": "The reveal failed, and the server may already have consumed it. Check availability before trying again.",
-			"password_required": "Enter the password to decrypt this note."
+			"unlimited": "The network or the server failed while opening the note. Nothing was lost; try again."
 		}
 	},
 	"short": {
-		"page_title": "Short link",
 		"resolving": "Looking up this short code…",
 		"missing_title": "This short code points nowhere.",
 		"missing_body": "The note may have expired, been consumed, or been revoked.",
 		"invalid_title": "This short code is malformed.",
 		"invalid_body": "Short codes are 6 digits, like /s/123456.",
 		"error_title": "The lookup failed.",
-		"error_body": "The network or server failed while resolving this code. Try again."
+		"error_body": "The network or server failed while resolving this code. Try again.",
+		"paused": "The operator has paused short links on this instance. Use the full link instead."
 	},
 	"about": {
 		"eyebrow": "A small {color} privacy tool",
@@ -214,7 +217,7 @@
 		"title": "About Nyanbin",
 		"lead": "Nyanbin shares text and files as encrypted, tamper-evident notes that expire after a set time or number of reveals.",
 		"how_title": "What the server sees",
-		"how_body": "Your browser encrypts the note text, its format, and each attachment's name, type, size, and contents. The server sees the note ID, protocol version, encrypted length, expiry, and reveal limit, if one is set. The link secret stays in the URL fragment.",
+		"how_body": "Your browser encrypts the note text, its format, and each attachment's name, type, size, and contents. The server sees the note ID, protocol version, encrypted length, expiry, reveal limit if one is set, whether the note needs a password, and a hash of its delete token. The link secret stays in the URL fragment.",
 		"limits_title": "Limits",
 		"limits_body": "Anyone with the complete link, and the password if one is set, can reveal the note. A malicious server could replace the web application, and request timing and the size of the encrypted note stay visible. Use HTTPS and an instance you trust.",
 		"origin_title": "Open-source lineage",
@@ -227,5 +230,11 @@
 		"external": "This instance publishes its imprint at a separate address.",
 		"open": "Open imprint",
 		"unavailable": "No imprint address is configured for this instance."
+	},
+	"error": {
+		"not_found_title": "There is nothing at this address.",
+		"not_found_body": "The address may have been copied incompletely. To open a note, you need the complete link from the sender.",
+		"title": "This page could not be shown.",
+		"body": "Reload the page, or create a new note."
 	}
 }

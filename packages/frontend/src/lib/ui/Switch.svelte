@@ -1,13 +1,12 @@
 <script lang="ts">
 	import type { HTMLInputAttributes } from 'svelte/elements'
-	interface Props { label: string; value?: boolean; help?: string }
-	let { label, value = $bindable(false), help, id, ...rest }: HTMLInputAttributes & Props = $props()
-	let inputId = $derived(id ?? 'switch-input')
+	interface Props { id: string; label: string; value?: boolean; help: string }
+	let { id, label, value = $bindable(false), help, ...rest }: HTMLInputAttributes & Props = $props()
 </script>
-<label for={inputId}>
-	<input id={inputId} type="checkbox" bind:checked={value} {...rest} />
+<label for={id}>
+	<input {id} type="checkbox" bind:checked={value} aria-labelledby={`${id}-label`} aria-describedby={`${id}-help`} {...rest}/>
 	<span class="track" aria-hidden="true"><span></span></span>
-	<span class="copy"><strong>{label}</strong>{#if help}<small>{help}</small>{/if}</span>
+	<span class="copy"><strong id={`${id}-label`}>{label}</strong><small id={`${id}-help`}>{help}</small></span>
 </label>
 <style>
 	label { display: grid; grid-template-columns: auto auto 1fr; align-items: start; gap: var(--space-2); cursor: pointer; }

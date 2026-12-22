@@ -9,7 +9,14 @@
 		"retry": "重试",
 		"retry_when": "请在{when}再试。",
 		"retry_later": "请稍后再试。",
-		"working": "正在处理…"
+		"retry_now": "现在可以重试了。",
+		"working": "正在处理…",
+		"rate_limited": "您的网络当前请求过多。{retry}",
+		"instance_unavailable": "此 Nyanbin 实例当前不可用。",
+		"insecure": "此页面不是通过 HTTPS 打开的，因此浏览器关闭了 Nyanbin 所需的加密功能。请使用 https:// 地址打开。",
+		"preview": "预览",
+		"expires": "到期时间",
+		"short_link": "短链接"
 	},
 	"nav": {
 		"label": "主导航",
@@ -30,8 +37,18 @@
 		"pink": "粉色"
 	},
 	"leave": {
-		"title": "要离开秘密链接页面吗？",
-		"body": "此链接只在本页面显示。如果仍需要它，请先复制或保存。之后将无法恢复。",
+		"link": {
+			"title": "要离开秘密链接页面吗？",
+			"body": "此链接只在本页面显示。如果仍需要它，请先复制或保存。之后将无法恢复。"
+		},
+		"sealing": {
+			"title": "链接尚未就绪，要离开吗？",
+			"body": "便笺仍在创建中。如果现在离开，将不会再显示它的链接。"
+		},
+		"opening": {
+			"title": "便笺尚未打开，要离开吗？",
+			"body": "已消耗一次查看次数。如果现在离开，这次查看就浪费了。"
+		},
 		"stay": "留在此页面",
 		"confirm": "不保存并离开"
 	},
@@ -46,11 +63,6 @@
 		"source": "源代码",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, =1 {1 分钟} other {# 分钟}}",
-		"hours": "{count, plural, =1 {1 小时} other {# 小时}}",
-		"days": "{count, plural, =1 {1 天} other {# 天}}"
-	},
 	"create": {
 		"eyebrow": "私密分享，轻松简单",
 		"title": "把便笺藏进{color}小盒吧。",
@@ -60,10 +72,9 @@
 			"green": "绿色",
 			"pink": "粉色"
 		},
-		"intro": "直接在此浏览器中撰写、添加附件并加密。服务器只会收到加密封装及其到期时间和查看次数上限。",
+		"intro": "直接在此浏览器中撰写、添加附件并加密。服务器会收到加密封装及其到期时间和查看次数上限。",
 		"format": "文本格式",
 		"edit": "编辑",
-		"preview": "预览",
 		"preview_empty": "预览内容会显示在这里。",
 		"text_label": "便笺",
 		"text_help": "文本、格式选项和附件信息会一并加密。",
@@ -79,7 +90,6 @@
 		"password_help": "链接不携带密钥，因此只有此密码才能解密便笺。请另行分享密码。",
 		"how_title": "密封封装的工作原理",
 		"how_body": "Nyanbin 会先预留一个 ID，并确定确切的到期时间和查看次数上限。随后，您的浏览器使用 AES-256-GCM 加密便笺，将 ID、到期时间和查看次数上限作为认证数据绑定，再上传结果。任何拥有完整链接（以及密码，如已设置）的人都可以查看内容。",
-		"files_count": "{count, plural, other {# 个附件}}",
 		"envelope_size": "加密封装：{bytes}",
 		"limit": "服务器封装上限：{bytes}",
 		"over_limit": "超出 {overage}。占用最多的是：{name}。",
@@ -92,26 +102,24 @@
 			"uploading": "正在上传封装…"
 		},
 		"errors": {
-			"empty": "请先添加文本或附件。",
-			"status": "此 Nyanbin 实例当前不可用。您的草稿仍保留在此浏览器中。",
 			"expiry": "请选择不超过此实例上限的有效期。",
 			"reads": "请选择不超过此实例上限的查看次数。",
 			"too_large": "加密封装超过此实例允许的大小。请移除附件或缩短便笺内容。",
-			"too_large_detail": "加密封装超出服务器上限 {overage}。占用最多的是：{name}。",
 			"network": "无法连接服务器。您的草稿仍保留在这里，请重试。",
 			"failed": "无法创建便笺。您的草稿尚未清除。",
 			"rate_limited": "您的网络已达到此实例创建新便笺的上限。您的草稿仍保留在这里。{retry}",
 			"storage_pressure": "此实例的存储空间即将用尽。请尝试较小的便笺，或稍后再试。您的草稿仍保留在这里。",
 			"writes_disabled": "运营者已暂停在此实例上创建新便笺。您的草稿仍保留在这里，请稍后再试。",
 			"unavailable": "此实例暂时不可用。您的草稿仍保留在这里，请稍后再试。",
-			"password": "请输入用于保护便笺的密码。",
-			"file_name": "附件名称无效。请重命名文件后重新添加。",
-			"duplicate_files": "附件名称不能重复。请移除或重命名重复的“{name}”。"
+			"file_name": "“{name}”不是有效的附件名称。请重命名文件后重新添加。",
+			"file_unreadable": "无法读取“{name}”。请移除后重新添加。",
+			"too_slow": "上传时间超过了服务器允许的时长。您的草稿仍保留在这里。请缩小便笺，或换用更快的网络。"
 		},
 		"page_title": "创建加密便笺",
 		"meta_description": "通过会过期的私密链接分享加密便笺和附件。",
 		"password_required": "请输入密码，或关闭密码保护。",
-		"loading_instance": "正在加载此实例的限制和功能…"
+		"loading_instance": "正在加载此实例的限制和功能…",
+		"draft_kept": "您的草稿仍保留在此浏览器中。"
 	},
 	"files": {
 		"add": "添加附件",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "已密封，可以分享",
-		"title": "您的私密链接已准备好。",
+		"title": "您的链接已准备好。",
 		"bearer_warning": "任何获得此完整 URL 的人都能消耗一次查看次数，并尝试解密便笺。",
-		"share_link": "完整私密链接",
+		"share_link": "完整链接",
 		"copy": "复制链接",
 		"copied": "已复制",
 		"copy_failed": "无法访问剪贴板。请手动选择并复制完整链接。",
 		"open": "打开查看页面",
-		"qr_label": "包含完整私密链接的二维码",
-		"qr_caption": "二维码在本地生成，其中包含与链接相同的密钥。",
-		"expires": "到期时间",
+		"qr_label": "包含完整链接的二维码",
+		"qr_caption": "二维码在本地生成，其中包含完整链接。",
 		"reads": "查看次数上限",
 		"unlimited_reads": "无上限",
 		"revoke_summary": "创建者控制",
@@ -142,11 +149,9 @@
 		"revoked_title": "便笺已撤销。",
 		"revoked_body": "服务器已不再提供此加密封装。",
 		"create_another": "再创建一个便笺",
-		"short_summary": "短链接",
 		"short_help": "为这张便笺创建一个短 /s/ 代码。仅适用于受密码保护的便笺，因为短代码可以被猜出，只有密码能让便笺保持密封。",
 		"short_create": "创建短链接",
 		"short_failed": "无法创建短链接。服务器可能不可用，请稍后再试。",
-		"short_rate_limited": "无法创建短链接，因为您的网络发送的请求过多。{retry}",
 		"short_link": "短链接（不含密钥）"
 	},
 	"show": {
@@ -154,54 +159,52 @@
 		"eyebrow": "已找到密封便笺",
 		"gate_title": "准备好就开始吧。",
 		"consume_warning": "服务器会先消耗一次查看次数，再由此浏览器解密便笺。即使密码错误、链接损坏或关闭了标签页，这次查看次数也会被消耗。",
-		"expires": "到期时间",
 		"remaining": "剩余查看次数",
 		"password_optional": "发送者是否也给了您密码？",
 		"password_help": "只有部分旧链接还需要密码。如果发送者没有给您密码，请留空。",
-		"password_required_label": "密码",
 		"password_required_help": "此便笺已用密码封存。输入密码以解密。",
 		"password_shared_help": "此链接不含任何密钥。只有发送者另行分享的密码才能解密便笺。",
 		"reveal": "消耗一次查看次数并解密",
+		"open": "解密便笺",
 		"revealing": "正在消耗一次查看次数…",
 		"decrypting": "正在本地解密…",
+		"locked_password": "此密码无法打开便笺。加密的便笺仍在此浏览器中，您可以重试，不会再消耗查看次数。请不要关闭此页面。",
+		"locked_link": "此链接无法打开便笺，可能已损坏。加密的便笺仍在此浏览器中。将完整链接粘贴到此标签页的地址栏即可重试，不会再消耗查看次数。请不要关闭此页面。",
 		"fragment_help": "链接密钥位于本页地址中 # 之后，普通 HTTP 请求不会发送这部分内容。",
 		"missing_title": "这张便笺正在别处安睡。",
 		"missing_body": "它可能已过期、已被查看、已被撤销，或者从未存在。",
 		"invalid_title": "此私密链接不完整。",
 		"invalid_body": "请向发送者索取完整 URL，其中应包括 # 后的片段。",
 		"error_title": "无法打开便笺。",
-		"consumed_error_title": "已消耗一次查看次数，但解密失败。",
-		"retry_info": "重新获取便笺信息",
 		"retry_consumed_help": "如果发送者允许多次查看，请先确认便笺仍可用，再重试。每次重试都会再消耗一次查看次数。",
 		"retry_reveal": "确认可用后再重试",
 		"create_new": "创建新的加密便笺",
 		"decrypted": "已在此浏览器中解密",
 		"title": "您的便笺",
+		"last_copy": "这是最后一次查看。服务器已删除便笺，只有本页面还保留着它的内容。",
 		"copy_text": "复制文本",
 		"copy_failed": "无法访问剪贴板。请手动选择并复制便笺文本。",
 		"attachments": "附件（{count}）",
-		"preview": "预览",
 		"close_preview": "关闭预览",
+		"preview_failed": "此文件无法在这里显示，请下载查看。",
 		"download": "下载",
 		"errors": {
 			"info": "无法加载便笺信息。未消耗查看次数。",
-			"decrypt_consumed": "无法解密便笺，此次查看次数已消耗。请与发送者核对密码或完整链接。",
-			"consumed": "此便笺已不可用。它可能已过期、已被撤销，或已达到查看次数上限。",
 			"network": "查看时连接中断，服务器可能已经消耗了这次查看次数。若便笺仅能查看一次，请在重试前询问发送者。",
 			"rate_limited": "您的网络当前请求过多。未消耗查看次数。{retry}",
 			"reveal_consumed": "查看失败，服务器可能已经消耗了这次查看次数。请先确认便笺仍可用，再重试。",
-			"password_required": "请输入密码以解密此便笺。"
+			"unlimited": "打开便笺时网络或服务器出错。没有丢失任何内容，请重试。"
 		}
 	},
 	"short": {
-		"page_title": "短链接",
 		"resolving": "正在查询此短代码…",
 		"missing_title": "此短代码没有指向任何内容。",
 		"missing_body": "便笺可能已过期、已被查看或已被撤销。",
 		"invalid_title": "此短代码无效。",
 		"invalid_body": "短代码为 6 位数字，例如 /s/123456。",
 		"error_title": "查询失败。",
-		"error_body": "解析此代码时网络或服务器出错。请重试。"
+		"error_body": "解析此代码时网络或服务器出错。请重试。",
+		"paused": "运营者已暂停此实例的短链接。请改用完整链接。"
 	},
 	"about": {
 		"eyebrow": "{color}小巧的隐私工具",
@@ -214,7 +217,7 @@
 		"title": "关于 Nyanbin",
 		"lead": "Nyanbin 以加密且防篡改的便笺分享文本和文件，便笺会在设定的时间或查看次数后过期。",
 		"how_title": "服务器能看到什么",
-		"how_body": "您的浏览器会加密便笺文本、格式，以及每个附件的名称、类型、大小和内容。服务器只能看到便笺 ID、协议版本、加密数据长度、到期时间，以及查看次数上限（如已设置）。链接密钥始终留在 URL 片段中。",
+		"how_body": "您的浏览器会加密便笺文本、格式，以及每个附件的名称、类型、大小和内容。服务器能看到便笺 ID、协议版本、加密数据长度、到期时间、查看次数上限（如已设置）、便笺是否需要密码，以及删除令牌的哈希值。链接密钥始终留在 URL 片段中。",
 		"limits_title": "限制",
 		"limits_body": "任何拥有完整链接（以及密码，如已设置）的人都能查看便笺。恶意服务器可能替换此 Web 应用，请求时间和加密便笺的大小也仍然可见。请使用 HTTPS 和您信任的实例。",
 		"origin_title": "开源传承",
@@ -227,5 +230,11 @@
 		"external": "此实例在另一个地址发布法律声明。",
 		"open": "打开法律声明",
 		"unavailable": "此实例尚未配置法律声明地址。"
+	},
+	"error": {
+		"not_found_title": "此地址没有内容。",
+		"not_found_body": "地址可能没有复制完整。要打开便笺，您需要发送者提供的完整链接。",
+		"title": "无法显示此页面。",
+		"body": "请重新加载页面，或创建新便笺。"
 	}
 }

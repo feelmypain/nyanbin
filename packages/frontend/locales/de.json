@@ -9,7 +9,14 @@
 		"retry": "Erneut versuchen",
 		"retry_when": "Versuche es {when} erneut.",
 		"retry_later": "Versuche es später erneut.",
-		"working": "Wird verarbeitet…"
+		"retry_now": "Du kannst es jetzt erneut versuchen.",
+		"working": "Wird verarbeitet…",
+		"rate_limited": "Gerade kommen zu viele Anfragen aus deinem Netzwerk. {retry}",
+		"instance_unavailable": "Diese Nyanbin-Instanz ist nicht erreichbar.",
+		"insecure": "Diese Seite wurde nicht über HTTPS geöffnet. Deshalb hat der Browser die Verschlüsselung abgeschaltet, die Nyanbin braucht. Öffne sie mit einer https://-Adresse.",
+		"preview": "Vorschau",
+		"expires": "Läuft ab",
+		"short_link": "Kurzlink"
 	},
 	"nav": {
 		"label": "Hauptnavigation",
@@ -30,8 +37,18 @@
 		"pink": "Rosa"
 	},
 	"leave": {
-		"title": "Seite mit dem geheimen Link verlassen?",
-		"body": "Diese Seite ist der einzige Ort, an dem dieser Link angezeigt wird. Kopiere oder speichere ihn zuerst, falls du ihn noch brauchst. Er kann später nicht wiederhergestellt werden.",
+		"link": {
+			"title": "Seite mit dem geheimen Link verlassen?",
+			"body": "Diese Seite ist der einzige Ort, an dem dieser Link angezeigt wird. Kopiere oder speichere ihn zuerst, falls du ihn noch brauchst. Er kann später nicht wiederhergestellt werden."
+		},
+		"sealing": {
+			"title": "Seite verlassen, bevor der Link fertig ist?",
+			"body": "Die Notiz wird noch erstellt. Wenn du jetzt gehst, wird ihr Link nie angezeigt."
+		},
+		"opening": {
+			"title": "Seite verlassen, bevor die Notiz geöffnet ist?",
+			"body": "Ein Abruf ist schon verbraucht. Wenn du jetzt gehst, ist er verloren."
+		},
 		"stay": "Auf dieser Seite bleiben",
 		"confirm": "Ohne Speichern verlassen"
 	},
@@ -46,11 +63,6 @@
 		"source": "Quelltext",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, =1 {1 Minute} other {# Minuten}}",
-		"hours": "{count, plural, =1 {1 Stunde} other {# Stunden}}",
-		"days": "{count, plural, =1 {1 Tag} other {# Tage}}"
-	},
 	"create": {
 		"eyebrow": "Privat teilen, ganz unkompliziert",
 		"title": "Leg eine Notiz in die {color} Box.",
@@ -60,10 +72,9 @@
 			"green": "grüne",
 			"pink": "rosa"
 		},
-		"intro": "Schreibe, hänge Dateien an und verschlüssele alles direkt in diesem Browser. Der Server erhält nur den verschlüsselten Umschlag, seinen Ablaufzeitpunkt und sein Abruflimit.",
+		"intro": "Schreibe, hänge Dateien an und verschlüssele alles direkt in diesem Browser. Der Server erhält den verschlüsselten Umschlag, seinen Ablaufzeitpunkt und sein Abruflimit.",
 		"format": "Textformat",
 		"edit": "Bearbeiten",
-		"preview": "Vorschau",
 		"preview_empty": "Hier erscheint deine Vorschau.",
 		"text_label": "Notiz",
 		"text_help": "Text, Formatierung und Angaben zu Anhängen werden gemeinsam verschlüsselt.",
@@ -79,7 +90,6 @@
 		"password_help": "Der Link enthält kein Geheimnis, deshalb kann nur dieses Passwort die Notiz entschlüsseln. Teile das Passwort separat.",
 		"how_title": "So funktioniert der versiegelte Umschlag",
 		"how_body": "Nyanbin reserviert zuerst eine ID mit genauem Ablaufzeitpunkt und Abruflimit. Dann verschlüsselt dein Browser die Notiz mit AES-256-GCM, bindet ID, Ablaufzeitpunkt und Abruflimit als authentifizierte Daten ein und lädt das Ergebnis hoch. Wer den vollständigen Link und, falls eines gesetzt ist, das Passwort hat, kann die Notiz abrufen.",
-		"files_count": "{count, plural, one {# Anhang} other {# Anhänge}}",
 		"envelope_size": "Verschlüsselter Umschlag: {bytes}",
 		"limit": "Serverlimit für Umschläge: {bytes}",
 		"over_limit": "Um {overage} überschritten. Größter Anteil: {name}.",
@@ -92,26 +102,24 @@
 			"uploading": "Umschlag wird hochgeladen…"
 		},
 		"errors": {
-			"empty": "Füge zuerst Text oder einen Anhang hinzu.",
-			"status": "Diese Nyanbin-Instanz ist nicht erreichbar. Dein Entwurf bleibt in diesem Browser erhalten.",
 			"expiry": "Wähle eine Gültigkeitsdauer innerhalb des Limits dieser Instanz.",
 			"reads": "Wähle eine Anzahl von Abrufen innerhalb des Limits dieser Instanz.",
 			"too_large": "Der verschlüsselte Umschlag ist größer, als diese Instanz zulässt. Entferne einen Anhang oder kürze die Notiz.",
-			"too_large_detail": "Der verschlüsselte Umschlag überschreitet das Serverlimit um {overage}. Größter Anteil: {name}.",
 			"network": "Der Server konnte nicht erreicht werden. Dein Entwurf bleibt hier erhalten; versuche es bitte erneut.",
 			"failed": "Die Notiz konnte nicht erstellt werden. Dein Entwurf wurde nicht gelöscht.",
 			"rate_limited": "Dein Netzwerk hat das Limit dieser Instanz für neue Notizen erreicht. Dein Entwurf bleibt hier erhalten. {retry}",
 			"storage_pressure": "Der Speicher dieser Instanz ist fast voll. Versuche es mit einer kleineren Notiz oder später erneut. Dein Entwurf bleibt hier erhalten.",
 			"writes_disabled": "Der Betreiber hat neue Notizen auf dieser Instanz pausiert. Dein Entwurf bleibt hier erhalten; versuche es später erneut.",
 			"unavailable": "Diese Instanz ist vorübergehend nicht verfügbar. Dein Entwurf bleibt hier erhalten; versuche es gleich noch einmal.",
-			"password": "Gib ein Passwort ein, um die Notiz zu schützen.",
-			"file_name": "Der Name eines Anhangs ist ungültig. Benenne die Datei um und füge sie erneut hinzu.",
-			"duplicate_files": "Die Namen von Anhängen müssen eindeutig sein. Entferne das Duplikat „{name}“ oder benenne es um."
+			"file_name": "„{name}“ ist kein gültiger Name für einen Anhang. Benenne die Datei um und füge sie erneut hinzu.",
+			"file_unreadable": "„{name}“ konnte nicht gelesen werden. Entferne die Datei und füge sie erneut hinzu.",
+			"too_slow": "Das Hochladen hat länger gedauert, als der Server erlaubt. Dein Entwurf bleibt hier erhalten. Versuche es mit einer kleineren Notiz oder einer schnelleren Verbindung."
 		},
 		"page_title": "Verschlüsselte Notiz erstellen",
 		"meta_description": "Teile verschlüsselte Notizen und Anhänge über einen geheimen Link mit Ablaufdatum.",
 		"password_required": "Gib ein Passwort ein oder schalte den Passwortschutz aus.",
-		"loading_instance": "Limits und Funktionen dieser Instanz werden geladen…"
+		"loading_instance": "Limits und Funktionen dieser Instanz werden geladen…",
+		"draft_kept": "Dein Entwurf bleibt in diesem Browser erhalten."
 	},
 	"files": {
 		"add": "Anhänge hinzufügen",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "Versiegelt und bereit",
-		"title": "Dein geheimer Link ist bereit.",
+		"title": "Dein Link ist bereit.",
 		"bearer_warning": "Wer diese vollständige URL hat, kann einen Abruf verbrauchen und versuchen, die Notiz zu entschlüsseln.",
-		"share_link": "Vollständiger geheimer Link",
+		"share_link": "Vollständiger Link",
 		"copy": "Link kopieren",
 		"copied": "Kopiert",
 		"copy_failed": "Der Zugriff auf die Zwischenablage ist fehlgeschlagen. Wähle den vollständigen Link aus und kopiere ihn manuell.",
 		"open": "Abrufseite öffnen",
-		"qr_label": "QR-Code mit dem vollständigen geheimen Link",
-		"qr_caption": "Lokal erstellt. Der QR-Code enthält dasselbe Geheimnis wie der Link.",
-		"expires": "Läuft ab",
+		"qr_label": "QR-Code mit dem vollständigen Link",
+		"qr_caption": "Lokal erstellt. Der QR-Code enthält den vollständigen Link.",
 		"reads": "Abruflimit",
 		"unlimited_reads": "Kein Limit",
 		"revoke_summary": "Verwaltung durch Erstellende",
@@ -142,11 +149,9 @@
 		"revoked_title": "Notiz zurückgezogen.",
 		"revoked_body": "Der verschlüsselte Umschlag ist nicht mehr auf dem Server verfügbar.",
 		"create_another": "Weitere Notiz erstellen",
-		"short_summary": "Kurzlink",
 		"short_help": "Erzeuge einen kurzen /s/-Code für diese Notiz. Nur für passwortgeschützte Notizen verfügbar, denn Kurzcodes lassen sich erraten und erst das Passwort hält die Notiz versiegelt.",
 		"short_create": "Kurzlink erstellen",
 		"short_failed": "Der Kurzlink konnte nicht erstellt werden. Der Server ist möglicherweise nicht erreichbar; versuche es später erneut.",
-		"short_rate_limited": "Der Kurzlink konnte nicht erstellt werden, weil aus deinem Netzwerk zu viele Anfragen kamen. {retry}",
 		"short_link": "Kurzlink (ohne Geheimnis)"
 	},
 	"show": {
@@ -154,54 +159,52 @@
 		"eyebrow": "Versiegelte Notiz gefunden",
 		"gate_title": "Bereit, wenn du es bist.",
 		"consume_warning": "Der Server verbraucht einen Abruf, bevor dieser Browser die Notiz entschlüsselt. Auch ein falsches Passwort, ein beschädigter Link oder ein geschlossener Tab kann diesen Abruf verbrauchen.",
-		"expires": "Läuft ab",
 		"remaining": "Verbleibende Abrufe",
 		"password_optional": "Hat dir der Absender auch ein Passwort gegeben?",
 		"password_help": "Nur manche älteren Links brauchen zusätzlich ein Passwort. Lass das Feld leer, wenn dir der Absender keines gegeben hat.",
-		"password_required_label": "Passwort",
 		"password_required_help": "Diese Notiz ist mit einem Passwort versiegelt. Zum Entschlüsseln eingeben.",
 		"password_shared_help": "Dieser Link enthält kein Geheimnis. Nur das separat geteilte Passwort kann die Notiz entschlüsseln.",
 		"reveal": "Einen Abruf verbrauchen und entschlüsseln",
+		"open": "Notiz entschlüsseln",
 		"revealing": "Ein Abruf wird verbraucht…",
 		"decrypting": "Wird lokal entschlüsselt…",
+		"locked_password": "Dieses Passwort öffnet die Notiz nicht. Die verschlüsselte Notiz ist noch in diesem Browser: Du kannst es erneut versuchen, ohne einen weiteren Abruf zu verbrauchen. Lass diese Seite geöffnet.",
+		"locked_link": "Dieser Link öffnet die Notiz nicht, vermutlich ist er beschädigt. Die verschlüsselte Notiz ist noch in diesem Browser. Füge den vollständigen Link in die Adresszeile dieses Tabs ein, um es ohne weiteren Abruf erneut zu versuchen. Lass diese Seite geöffnet.",
 		"fragment_help": "Das Link-Geheimnis bleibt in dieser Seitenadresse hinter dem # und wird bei normalen HTTP-Anfragen nicht mitgesendet.",
 		"missing_title": "Diese Notiz schlummert anderswo.",
 		"missing_body": "Sie ist möglicherweise abgelaufen, wurde bereits abgerufen oder zurückgezogen oder hat nie existiert.",
 		"invalid_title": "Dieser geheime Link ist unvollständig.",
 		"invalid_body": "Bitte den Absender um die vollständige URL einschließlich des Fragments hinter dem #.",
 		"error_title": "Die Notiz konnte nicht geöffnet werden.",
-		"consumed_error_title": "Ein Abruf wurde verbraucht, aber die Entschlüsselung ist fehlgeschlagen.",
-		"retry_info": "Notizinformationen erneut laden",
 		"retry_consumed_help": "Wenn der Absender mehrere Abrufe erlaubt hat, prüfe die Verfügbarkeit, bevor du es erneut versuchst. Jeder Versuch verbraucht einen weiteren Abruf.",
 		"retry_reveal": "Verfügbarkeit vor erneutem Versuch prüfen",
 		"create_new": "Neue verschlüsselte Notiz erstellen",
 		"decrypted": "In diesem Browser entschlüsselt",
 		"title": "Deine Notiz",
+		"last_copy": "Das war der letzte Abruf. Der Server hat die Notiz gelöscht, diese Seite enthält also die einzige Kopie.",
 		"copy_text": "Text kopieren",
 		"copy_failed": "Der Zugriff auf die Zwischenablage ist fehlgeschlagen. Wähle den Notiztext aus und kopiere ihn manuell.",
 		"attachments": "Anhänge ({count})",
-		"preview": "Vorschau",
 		"close_preview": "Vorschau schließen",
+		"preview_failed": "Diese Datei lässt sich hier nicht anzeigen. Lade sie stattdessen herunter.",
 		"download": "Herunterladen",
 		"errors": {
 			"info": "Die Informationen zur Notiz konnten nicht geladen werden. Es wurde kein Abruf verbraucht.",
-			"decrypt_consumed": "Die Notiz konnte nicht entschlüsselt werden, und dieser Abruf ist bereits verbraucht. Kläre das Passwort oder den vollständigen Link mit dem Absender.",
-			"consumed": "Die Notiz ist nicht mehr verfügbar. Möglicherweise ist sie abgelaufen, wurde zurückgezogen oder hat ihr Abruflimit erreicht.",
 			"network": "Die Verbindung ist beim Abruf abgebrochen, und der Server hat ihn möglicherweise schon verbraucht. Frage bei einer Notiz mit nur einem Abruf den Absender, bevor du es erneut versuchst.",
 			"rate_limited": "Gerade kommen zu viele Anfragen aus deinem Netzwerk. Es wurde kein Abruf verbraucht. {retry}",
 			"reveal_consumed": "Der Abruf ist fehlgeschlagen, und der Server hat ihn möglicherweise schon verbraucht. Prüfe die Verfügbarkeit, bevor du es erneut versuchst.",
-			"password_required": "Gib das Passwort ein, um diese Notiz zu entschlüsseln."
+			"unlimited": "Netzwerk oder Server haben beim Öffnen der Notiz versagt. Es ist nichts verloren; versuche es erneut."
 		}
 	},
 	"short": {
-		"page_title": "Kurzlink",
 		"resolving": "Kurzcode wird nachgeschlagen…",
 		"missing_title": "Dieser Kurzcode führt ins Leere.",
 		"missing_body": "Die Notiz ist möglicherweise abgelaufen, wurde abgerufen oder zurückgezogen.",
 		"invalid_title": "Dieser Kurzcode ist ungültig.",
 		"invalid_body": "Kurzcodes bestehen aus 6 Ziffern, etwa /s/123456.",
 		"error_title": "Die Suche ist fehlgeschlagen.",
-		"error_body": "Netzwerk oder Server haben beim Auflösen dieses Codes versagt. Versuche es erneut."
+		"error_body": "Netzwerk oder Server haben beim Auflösen dieses Codes versagt. Versuche es erneut.",
+		"paused": "Der Betreiber hat Kurzlinks auf dieser Instanz pausiert. Verwende stattdessen den vollständigen Link."
 	},
 	"about": {
 		"eyebrow": "Ein kleines {color} Tool für Privatsphäre",
@@ -214,7 +217,7 @@
 		"title": "Über Nyanbin",
 		"lead": "Nyanbin teilt Texte und Dateien als verschlüsselte, manipulationsgeschützte Notizen, die nach einer festgelegten Zeit oder Anzahl von Abrufen ablaufen.",
 		"how_title": "Was der Server sieht",
-		"how_body": "Dein Browser verschlüsselt den Notiztext, sein Format sowie Name, Typ, Größe und Inhalt jedes Anhangs. Der Server sieht die Notiz-ID, die Protokollversion, die verschlüsselte Länge, den Ablaufzeitpunkt und das Abruflimit, falls eines gesetzt ist. Das Link-Geheimnis bleibt im URL-Fragment.",
+		"how_body": "Dein Browser verschlüsselt den Notiztext, sein Format sowie Name, Typ, Größe und Inhalt jedes Anhangs. Der Server sieht die Notiz-ID, die Protokollversion, die verschlüsselte Länge, den Ablaufzeitpunkt, das Abruflimit, falls eines gesetzt ist, ob die Notiz ein Passwort braucht, und einen Hash ihres Löschschlüssels. Das Link-Geheimnis bleibt im URL-Fragment.",
 		"limits_title": "Grenzen",
 		"limits_body": "Wer den vollständigen Link und, falls eines gesetzt ist, das Passwort hat, kann die Notiz abrufen. Ein böswilliger Server könnte die Webanwendung austauschen, und der Zeitpunkt der Anfragen sowie die Größe der verschlüsselten Notiz bleiben sichtbar. Verwende HTTPS und eine Instanz, der du vertraust.",
 		"origin_title": "Open-Source-Herkunft",
@@ -227,5 +230,11 @@
 		"external": "Diese Instanz veröffentlicht ihr Impressum unter einer separaten Adresse.",
 		"open": "Impressum öffnen",
 		"unavailable": "Für diese Instanz ist keine Adresse für ein Impressum konfiguriert."
+	},
+	"error": {
+		"not_found_title": "Unter dieser Adresse gibt es nichts.",
+		"not_found_body": "Vielleicht wurde die Adresse unvollständig kopiert. Zum Öffnen einer Notiz brauchst du den vollständigen Link vom Absender.",
+		"title": "Diese Seite konnte nicht angezeigt werden.",
+		"body": "Lade die Seite neu oder erstelle eine neue Notiz."
 	}
 }

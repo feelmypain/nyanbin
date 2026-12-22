@@ -9,7 +9,14 @@
 		"retry": "Spróbuj ponownie",
 		"retry_when": "Spróbuj ponownie {when}.",
 		"retry_later": "Spróbuj ponownie później.",
-		"working": "Przetwarzanie…"
+		"retry_now": "Możesz już spróbować ponownie.",
+		"working": "Przetwarzanie…",
+		"rate_limited": "Z Twojej sieci płynie teraz zbyt wiele żądań. {retry}",
+		"instance_unavailable": "Ta instancja Nyanbin jest niedostępna.",
+		"insecure": "Ta strona nie została otwarta przez HTTPS, więc przeglądarka wyłączyła szyfrowanie, którego potrzebuje Nyanbin. Otwórz ją pod adresem https://.",
+		"preview": "Podgląd",
+		"expires": "Wygasa",
+		"short_link": "Krótkie łącze"
 	},
 	"nav": {
 		"label": "Główna nawigacja",
@@ -30,8 +37,18 @@
 		"pink": "Różowy"
 	},
 	"leave": {
-		"title": "Opuścić stronę z tajnym łączem?",
-		"body": "Ta strona to jedyne miejsce, w którym widoczne jest to łącze. Skopiuj je lub zapisz, jeśli nadal go potrzebujesz. Później nie da się go odzyskać.",
+		"link": {
+			"title": "Opuścić stronę z tajnym łączem?",
+			"body": "Ta strona to jedyne miejsce, w którym widoczne jest to łącze. Skopiuj je lub zapisz, jeśli nadal go potrzebujesz. Później nie da się go odzyskać."
+		},
+		"sealing": {
+			"title": "Wyjść, zanim łącze będzie gotowe?",
+			"body": "Notatka jest jeszcze tworzona. Jeśli teraz wyjdziesz, jej łącze nigdy się nie pojawi."
+		},
+		"opening": {
+			"title": "Wyjść, zanim notatka się otworzy?",
+			"body": "Jeden odczyt jest już zużyty. Jeśli teraz wyjdziesz, przepadnie."
+		},
 		"stay": "Zostań na tej stronie",
 		"confirm": "Wyjdź bez zapisywania"
 	},
@@ -46,11 +63,6 @@
 		"source": "Kod źródłowy",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, one {# minuta} few {# minuty} many {# minut} other {# minuty}}",
-		"hours": "{count, plural, one {# godzina} few {# godziny} many {# godzin} other {# godziny}}",
-		"days": "{count, plural, one {# dzień} few {# dni} many {# dni} other {# dnia}}"
-	},
 	"create": {
 		"eyebrow": "Prywatne udostępnianie bez komplikacji",
 		"title": "Schowaj notatkę w {color} pudełku.",
@@ -60,10 +72,9 @@
 			"green": "zielonym",
 			"pink": "różowym"
 		},
-		"intro": "Napisz notatkę, dodaj załączniki i zaszyfruj je w tej przeglądarce. Serwer otrzyma wyłącznie zaszyfrowaną kopertę, termin jej ważności i limit odczytów.",
+		"intro": "Napisz notatkę, dodaj załączniki i zaszyfruj je w tej przeglądarce. Serwer otrzyma zaszyfrowaną kopertę, termin jej ważności i limit odczytów.",
 		"format": "Format tekstu",
 		"edit": "Edytuj",
-		"preview": "Podgląd",
 		"preview_empty": "Tutaj pojawi się podgląd.",
 		"text_label": "Notatka",
 		"text_help": "Tekst, wybrany sposób formatowania i informacje o załącznikach są szyfrowane razem.",
@@ -79,7 +90,6 @@
 		"password_help": "Łącze nie zawiera żadnego sekretu, więc notatkę odszyfruje tylko to hasło. Przekaż hasło osobno.",
 		"how_title": "Jak działa zapieczętowana koperta",
 		"how_body": "Nyanbin najpierw rezerwuje identyfikator z dokładnym terminem ważności i limitem odczytów. Następnie Twoja przeglądarka szyfruje notatkę za pomocą AES-256-GCM, wiąże z nią identyfikator, termin ważności i limit odczytów jako dane uwierzytelnione, a potem przesyła wynik. Każda osoba mająca pełne łącze oraz hasło, jeśli je ustawiono, może ją odczytać.",
-		"files_count": "{count, plural, one {# załącznik} few {# załączniki} many {# załączników} other {# załącznika}}",
 		"envelope_size": "Zaszyfrowana koperta: {bytes}",
 		"limit": "Limit koperty na serwerze: {bytes}",
 		"over_limit": "Przekroczono o {overage}. Największy element: {name}.",
@@ -92,26 +102,24 @@
 			"uploading": "Przesyłanie koperty…"
 		},
 		"errors": {
-			"empty": "Najpierw dodaj tekst lub załącznik.",
-			"status": "Ta instancja Nyanbin jest niedostępna. Wersja robocza pozostaje w tej przeglądarce.",
 			"expiry": "Wybierz termin ważności mieszczący się w limicie tej instancji.",
 			"reads": "Wybierz liczbę odczytów mieszczącą się w limicie tej instancji.",
 			"too_large": "Zaszyfrowana koperta przekracza rozmiar dozwolony przez tę instancję. Usuń załącznik lub skróć notatkę.",
-			"too_large_detail": "Zaszyfrowana koperta przekracza limit serwera o {overage}. Największy element: {name}.",
 			"network": "Nie udało się połączyć z serwerem. Wersja robocza pozostaje tutaj. Spróbuj ponownie.",
 			"failed": "Nie udało się utworzyć notatki. Wersja robocza nie została wyczyszczona.",
 			"rate_limited": "Twoja sieć osiągnęła limit nowych notatek w tej instancji. Wersja robocza pozostaje tutaj. {retry}",
 			"storage_pressure": "W tej instancji prawie zabrakło miejsca. Spróbuj z mniejszą notatką albo spróbuj ponownie później. Wersja robocza pozostaje tutaj.",
 			"writes_disabled": "Operator wstrzymał tworzenie nowych notatek w tej instancji. Wersja robocza pozostaje tutaj. Spróbuj ponownie później.",
 			"unavailable": "Ta instancja jest chwilowo niedostępna. Wersja robocza pozostaje tutaj. Spróbuj ponownie za chwilę.",
-			"password": "Wprowadź hasło, aby chronić notatkę.",
-			"file_name": "Nazwa załącznika jest nieprawidłowa. Zmień nazwę pliku i dodaj go ponownie.",
-			"duplicate_files": "Nazwy załączników muszą być unikalne. Usuń duplikat „{name}” lub zmień jego nazwę."
+			"file_name": "„{name}” nie jest prawidłową nazwą załącznika. Zmień nazwę pliku i dodaj go ponownie.",
+			"file_unreadable": "Nie udało się odczytać pliku „{name}”. Usuń go i dodaj ponownie.",
+			"too_slow": "Przesyłanie trwało dłużej, niż pozwala serwer. Wersja robocza pozostaje tutaj. Spróbuj z mniejszą notatką lub szybszym połączeniem."
 		},
 		"page_title": "Utwórz zaszyfrowaną notatkę",
 		"meta_description": "Udostępniaj zaszyfrowane notatki i załączniki za pomocą wygasającego tajnego łącza.",
 		"password_required": "Wprowadź hasło albo wyłącz ochronę hasłem.",
-		"loading_instance": "Wczytywanie limitów i możliwości tej instancji…"
+		"loading_instance": "Wczytywanie limitów i możliwości tej instancji…",
+		"draft_kept": "Wersja robocza pozostaje w tej przeglądarce."
 	},
 	"files": {
 		"add": "Dodaj załączniki",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "Zapieczętowane i gotowe",
-		"title": "Tajne łącze jest gotowe.",
+		"title": "Łącze jest gotowe.",
 		"bearer_warning": "Każda osoba, która ma ten pełny adres URL, może zużyć odczyt i spróbować odszyfrować notatkę.",
-		"share_link": "Pełne tajne łącze",
+		"share_link": "Pełne łącze",
 		"copy": "Kopiuj łącze",
 		"copied": "Skopiowano",
 		"copy_failed": "Brak dostępu do schowka. Zaznacz i skopiuj pełne łącze ręcznie.",
 		"open": "Otwórz stronę odczytu",
-		"qr_label": "Kod QR zawierający pełne tajne łącze",
-		"qr_caption": "Wygenerowano lokalnie. Kod QR zawiera ten sam sekret co łącze.",
-		"expires": "Wygasa",
+		"qr_label": "Kod QR zawierający pełne łącze",
+		"qr_caption": "Wygenerowano lokalnie. Kod QR zawiera pełne łącze.",
 		"reads": "Limit odczytów",
 		"unlimited_reads": "Bez limitu",
 		"revoke_summary": "Ustawienia twórcy",
@@ -142,66 +149,62 @@
 		"revoked_title": "Notatka unieważniona.",
 		"revoked_body": "Zaszyfrowana koperta nie jest już dostępna na serwerze.",
 		"create_another": "Utwórz kolejną notatkę",
-		"short_summary": "Krótki link",
 		"short_help": "Utwórz krótki kod /s/ dla tej notatki. Dostępne tylko dla notatek chronionych hasłem, bo krótkie kody można odgadnąć, a notatkę zapieczętowaną trzyma właśnie hasło.",
-		"short_create": "Utwórz krótki link",
-		"short_failed": "Nie udało się utworzyć krótkiego linku. Serwer może być niedostępny. Spróbuj ponownie później.",
-		"short_rate_limited": "Nie udało się utworzyć krótkiego linku, bo z Twojej sieci wysłano zbyt wiele żądań. {retry}",
-		"short_link": "Krótki link (bez sekretu)"
+		"short_create": "Utwórz krótkie łącze",
+		"short_failed": "Nie udało się utworzyć krótkiego łącza. Serwer może być niedostępny. Spróbuj ponownie później.",
+		"short_link": "Krótkie łącze (bez sekretu)"
 	},
 	"show": {
 		"page_title": "Odczytaj notatkę",
 		"eyebrow": "Znaleziono zapieczętowaną notatkę",
 		"gate_title": "Otwórz, kiedy zechcesz.",
 		"consume_warning": "Serwer zużywa odczyt, zanim ta przeglądarka odszyfruje notatkę. Odczyt przepada także przy błędnym haśle, uszkodzonym łączu lub zamkniętej karcie.",
-		"expires": "Wygasa",
 		"remaining": "Pozostałe odczyty",
 		"password_optional": "Czy nadawca przekazał Ci też hasło?",
-		"password_help": "Hasła wymagają też tylko niektóre starsze linki. Pozostaw puste, jeśli nadawca go nie przekazał.",
-		"password_required_label": "Hasło",
+		"password_help": "Hasła wymagają też tylko niektóre starsze łącza. Pozostaw puste, jeśli nadawca go nie przekazał.",
 		"password_required_help": "Ta notatka jest zapieczętowana hasłem. Wpisz je, aby odszyfrować.",
-		"password_shared_help": "Ten link nie zawiera żadnego sekretu. Notatkę odszyfruje tylko hasło przekazane osobno przez nadawcę.",
+		"password_shared_help": "To łącze nie zawiera żadnego sekretu. Notatkę odszyfruje tylko hasło przekazane osobno przez nadawcę.",
 		"reveal": "Zużyj jeden odczyt i odszyfruj",
+		"open": "Odszyfruj notatkę",
 		"revealing": "Zużywanie jednego odczytu…",
 		"decrypting": "Odszyfrowywanie lokalne…",
+		"locked_password": "To hasło nie otwiera notatki. Zaszyfrowana notatka jest nadal w tej przeglądarce, więc możesz spróbować ponownie bez zużywania kolejnego odczytu. Nie zamykaj tej strony.",
+		"locked_link": "To łącze nie otwiera notatki i prawdopodobnie jest uszkodzone. Zaszyfrowana notatka jest nadal w tej przeglądarce. Wklej pełne łącze w pasek adresu tej karty, aby spróbować ponownie bez zużywania kolejnego odczytu. Nie zamykaj tej strony.",
 		"fragment_help": "Sekret z łącza pozostaje po znaku # w adresie tej strony i nie jest wysyłany w zwykłych żądaniach HTTP.",
 		"missing_title": "Ta notatka śpi gdzieś indziej.",
 		"missing_body": "Mogła wygasnąć, zostać odczytana, unieważniona albo nigdy nie istnieć.",
 		"invalid_title": "To tajne łącze jest niekompletne.",
 		"invalid_body": "Poproś nadawcę o pełny adres URL wraz z fragmentem po znaku #.",
 		"error_title": "Nie udało się otworzyć notatki.",
-		"consumed_error_title": "Odczyt został zużyty, ale odszyfrowanie się nie powiodło.",
-		"retry_info": "Ponownie sprawdź informacje o notatce",
 		"retry_consumed_help": "Jeśli nadawca zezwolił na więcej niż jeden odczyt, przed ponowną próbą sprawdź dostępność notatki. Każda próba zużywa kolejny odczyt.",
 		"retry_reveal": "Sprawdź dostępność przed ponowną próbą",
 		"create_new": "Utwórz nową zaszyfrowaną notatkę",
 		"decrypted": "Odszyfrowano w tej przeglądarce",
 		"title": "Twoja notatka",
+		"last_copy": "To był ostatni odczyt. Serwer usunął notatkę, więc jedyna kopia jest na tej stronie.",
 		"copy_text": "Kopiuj tekst",
 		"copy_failed": "Brak dostępu do schowka. Zaznacz i skopiuj tekst notatki ręcznie.",
 		"attachments": "Załączniki ({count})",
-		"preview": "Podgląd",
 		"close_preview": "Zamknij podgląd",
+		"preview_failed": "Tego pliku nie można tu wyświetlić. Pobierz go.",
 		"download": "Pobierz",
 		"errors": {
 			"info": "Nie udało się wczytać informacji o notatce. Nie zużyto żadnego odczytu.",
-			"decrypt_consumed": "Nie udało się odszyfrować notatki, a ten odczyt jest już zużyty. Sprawdź z nadawcą hasło lub pełne łącze.",
-			"consumed": "Notatka nie jest już dostępna. Mogła wygasnąć, zostać unieważniona lub osiągnąć limit odczytów.",
 			"network": "Połączenie przerwało się podczas odczytu i serwer mógł go już zużyć. Przed ponowną próbą otwarcia notatki z jednym odczytem skontaktuj się z nadawcą.",
 			"rate_limited": "Z Twojej sieci płynie teraz zbyt wiele żądań. Nie zużyto żadnego odczytu. {retry}",
 			"reveal_consumed": "Odczyt nie powiódł się i serwer mógł go już zużyć. Przed ponowną próbą sprawdź dostępność notatki.",
-			"password_required": "Wpisz hasło, aby odszyfrować tę notatkę."
+			"unlimited": "Sieć lub serwer zawiodły podczas otwierania notatki. Nic nie przepadło. Spróbuj ponownie."
 		}
 	},
 	"short": {
-		"page_title": "Krótki link",
 		"resolving": "Wyszukiwanie tego krótkiego kodu…",
 		"missing_title": "Ten krótki kod prowadzi donikąd.",
 		"missing_body": "Notatka mogła wygasnąć, zostać odczytana lub unieważniona.",
 		"invalid_title": "Ten krótki kod jest nieprawidłowy.",
 		"invalid_body": "Krótkie kody mają 6 cyfr, na przykład /s/123456.",
 		"error_title": "Wyszukiwanie nie powiodło się.",
-		"error_body": "Sieć lub serwer zawiodły podczas rozpoznawania tego kodu. Spróbuj ponownie."
+		"error_body": "Sieć lub serwer zawiodły podczas rozpoznawania tego kodu. Spróbuj ponownie.",
+		"paused": "Operator wstrzymał krótkie łącza w tej instancji. Użyj pełnego łącza."
 	},
 	"about": {
 		"eyebrow": "Małe {color} narzędzie do ochrony prywatności",
@@ -214,7 +217,7 @@
 		"title": "O Nyanbin",
 		"lead": "Nyanbin udostępnia tekst i pliki jako zaszyfrowane notatki chronione przed podmianą, które wygasają po ustalonym czasie lub liczbie odczytów.",
 		"how_title": "Co widzi serwer",
-		"how_body": "Twoja przeglądarka szyfruje tekst notatki, jej format oraz nazwę, typ, rozmiar i zawartość każdego załącznika. Serwer widzi identyfikator notatki, wersję protokołu, długość zaszyfrowanych danych, termin ważności i limit odczytów, jeśli go ustawiono. Sekret z łącza pozostaje we fragmencie adresu URL.",
+		"how_body": "Twoja przeglądarka szyfruje tekst notatki, jej format oraz nazwę, typ, rozmiar i zawartość każdego załącznika. Serwer widzi identyfikator notatki, wersję protokołu, długość zaszyfrowanych danych, termin ważności, limit odczytów, jeśli go ustawiono, informację, czy notatka wymaga hasła, oraz skrót (hash) jej tokenu usunięcia. Sekret z łącza pozostaje we fragmencie adresu URL.",
 		"limits_title": "Ograniczenia",
 		"limits_body": "Każda osoba mająca pełne łącze oraz hasło, jeśli je ustawiono, może odczytać notatkę. Złośliwy serwer mógłby podmienić aplikację internetową, a czas żądań i rozmiar zaszyfrowanej notatki pozostają widoczne. Korzystaj z HTTPS i instancji, której ufasz.",
 		"origin_title": "Otwarty rodowód projektu",
@@ -227,5 +230,11 @@
 		"external": "Ta instancja publikuje notę prawną pod osobnym adresem.",
 		"open": "Otwórz notę prawną",
 		"unavailable": "Dla tej instancji nie skonfigurowano adresu noty prawnej."
+	},
+	"error": {
+		"not_found_title": "Pod tym adresem nic nie ma.",
+		"not_found_body": "Być może skopiowano tylko część adresu. Aby otworzyć notatkę, potrzebujesz pełnego łącza od nadawcy.",
+		"title": "Nie udało się wyświetlić tej strony.",
+		"body": "Odśwież stronę lub utwórz nową notatkę."
 	}
 }

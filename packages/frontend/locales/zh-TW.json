@@ -9,7 +9,14 @@
 		"retry": "再試一次",
 		"retry_when": "請在{when}再試一次。",
 		"retry_later": "請稍後再試一次。",
-		"working": "處理中…"
+		"retry_now": "現在可以再試一次。",
+		"working": "處理中…",
+		"rate_limited": "目前來自您網路的請求過多。{retry}",
+		"instance_unavailable": "此 Nyanbin 站台目前無法使用。",
+		"insecure": "此頁面不是透過 HTTPS 開啟，因此瀏覽器關閉了 Nyanbin 需要的加密功能。請使用 https:// 網址開啟。",
+		"preview": "預覽",
+		"expires": "到期時間",
+		"short_link": "短連結"
 	},
 	"nav": {
 		"label": "主要導覽列",
@@ -30,8 +37,18 @@
 		"pink": "粉紅色"
 	},
 	"leave": {
-		"title": "要離開祕密連結頁面嗎？",
-		"body": "此連結只會顯示在本頁面。如果仍需要它，請先複製或保存。之後將無法復原。",
+		"link": {
+			"title": "要離開祕密連結頁面嗎？",
+			"body": "此連結只會顯示在本頁面。如果仍需要它，請先複製或保存。之後將無法復原。"
+		},
+		"sealing": {
+			"title": "連結尚未完成，要離開嗎？",
+			"body": "內容仍在建立中。如果現在離開，將不會再顯示它的連結。"
+		},
+		"opening": {
+			"title": "內容尚未開啟，要離開嗎？",
+			"body": "已使用一次查看次數。如果現在離開，這次查看就浪費了。"
+		},
 		"stay": "留在此頁面",
 		"confirm": "不儲存並離開"
 	},
@@ -46,11 +63,6 @@
 		"source": "原始碼",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, =1 {1 分鐘} other {# 分鐘}}",
-		"hours": "{count, plural, =1 {1 小時} other {# 小時}}",
-		"days": "{count, plural, =1 {1 天} other {# 天}}"
-	},
 	"create": {
 		"eyebrow": "私密分享，輕鬆無負擔",
 		"title": "把內容收進{color}小盒子裡。",
@@ -60,10 +72,9 @@
 			"green": "綠色",
 			"pink": "粉紅色"
 		},
-		"intro": "直接在此瀏覽器中撰寫、加入附件並加密。伺服器只會收到加密信封及其到期時間與查看次數上限。",
+		"intro": "直接在此瀏覽器中撰寫、加入附件並加密。伺服器會收到加密信封及其到期時間與查看次數上限。",
 		"format": "文字格式",
 		"edit": "編輯",
-		"preview": "預覽",
 		"preview_empty": "預覽內容會顯示在這裡。",
 		"text_label": "內容",
 		"text_help": "文字、格式選項與附件資訊會一起加密。",
@@ -79,7 +90,6 @@
 		"password_help": "連結不攜帶金鑰，因此只有此密碼才能解密內容。請另行分享密碼。",
 		"how_title": "密封信封的運作方式",
 		"how_body": "Nyanbin 會先配發 ID，並確定確切的到期時間與查看次數上限。接著，您的瀏覽器使用 AES-256-GCM 加密內容，將 ID、到期時間與查看次數上限綁定為驗證資料，再上傳結果。任何取得完整連結（以及密碼，如有設定）的人都能查看內容。",
-		"files_count": "{count, plural, other {# 個附件}}",
 		"envelope_size": "加密信封：{bytes}",
 		"limit": "伺服器信封上限：{bytes}",
 		"over_limit": "超出 {overage}。占用最多的是：{name}。",
@@ -92,26 +102,24 @@
 			"uploading": "正在上傳信封…"
 		},
 		"errors": {
-			"empty": "請先加入文字或附件。",
-			"status": "此 Nyanbin 站台目前無法使用。草稿仍保留在此瀏覽器中。",
 			"expiry": "請選擇此站台允許範圍內的有效期限。",
 			"reads": "請選擇此站台允許範圍內的查看次數。",
 			"too_large": "加密信封超過此站台允許的大小。請移除附件或縮短內容。",
-			"too_large_detail": "加密信封超出伺服器上限 {overage}。占用最多的是：{name}。",
 			"network": "無法連上伺服器。草稿仍保留在這裡，請再試一次。",
 			"failed": "無法建立內容。草稿尚未清除。",
 			"rate_limited": "您的網路已達到此站台建立新內容的上限。草稿仍保留在這裡。{retry}",
 			"storage_pressure": "此站台的儲存空間即將用盡。請改用較小的內容，或稍後再試一次。草稿仍保留在這裡。",
 			"writes_disabled": "管理者已暫停在此站台建立新內容。草稿仍保留在這裡，請稍後再試一次。",
 			"unavailable": "此站台暫時無法使用。草稿仍保留在這裡，請稍後再試一次。",
-			"password": "請輸入用來保護內容的密碼。",
-			"file_name": "附件名稱無效。請重新命名檔案後再加入。",
-			"duplicate_files": "附件名稱不得重複。請移除或重新命名重複的「{name}」。"
+			"file_name": "「{name}」不是有效的附件名稱。請重新命名檔案後再加入。",
+			"file_unreadable": "無法讀取「{name}」。請移除後再重新加入。",
+			"too_slow": "上傳時間超過伺服器允許的長度。草稿仍保留在這裡。請縮短內容，或改用更快的網路。"
 		},
 		"page_title": "建立加密內容",
 		"meta_description": "透過會到期的私密連結，分享加密文字與附件。",
 		"password_required": "請輸入密碼，或關閉密碼保護。",
-		"loading_instance": "正在載入此站台的限制與功能…"
+		"loading_instance": "正在載入此站台的限制與功能…",
+		"draft_kept": "草稿仍保留在此瀏覽器中。"
 	},
 	"files": {
 		"add": "加入附件",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "封存完成",
-		"title": "私密連結已經準備好了。",
+		"title": "連結已經準備好了。",
 		"bearer_warning": "任何取得這個完整網址的人，都能使用一次查看次數，並嘗試解密內容。",
-		"share_link": "完整私密連結",
+		"share_link": "完整連結",
 		"copy": "複製連結",
 		"copied": "已複製",
 		"copy_failed": "無法存取剪貼簿。請手動選取並複製完整連結。",
 		"open": "開啟查看頁面",
-		"qr_label": "含有完整私密連結的 QR Code",
-		"qr_caption": "由本機產生。QR Code 與連結含有相同的金鑰。",
-		"expires": "到期時間",
+		"qr_label": "含有完整連結的 QR Code",
+		"qr_caption": "由本機產生。QR Code 含有完整連結。",
 		"reads": "查看次數上限",
 		"unlimited_reads": "無上限",
 		"revoke_summary": "建立者控制項",
@@ -142,11 +149,9 @@
 		"revoked_title": "內容已撤銷。",
 		"revoked_body": "伺服器已不再提供此加密信封。",
 		"create_another": "建立另一則內容",
-		"short_summary": "短連結",
 		"short_help": "為這則內容建立簡短的 /s/ 代碼。僅適用於受密碼保護的內容，因為短代碼可能被猜中，唯有密碼能讓內容保持密封。",
 		"short_create": "建立短連結",
 		"short_failed": "無法建立短連結。伺服器可能無法使用，請稍後再試一次。",
-		"short_rate_limited": "無法建立短連結，因為您的網路送出的請求過多。{retry}",
 		"short_link": "短連結（不含金鑰）"
 	},
 	"show": {
@@ -154,54 +159,52 @@
 		"eyebrow": "找到密封內容",
 		"gate_title": "準備好就來開啟吧。",
 		"consume_warning": "伺服器會先使用一次查看次數，再由此瀏覽器解密。即使密碼錯誤、連結損毀或分頁關閉，這次查看次數仍會算作已使用。",
-		"expires": "到期時間",
 		"remaining": "剩餘查看次數",
 		"password_optional": "傳送者是否也給了您密碼？",
 		"password_help": "只有部分舊連結還需要密碼。如果傳送者沒有給您密碼，請留白。",
-		"password_required_label": "密碼",
 		"password_required_help": "此內容已用密碼封存。請輸入密碼以解密。",
 		"password_shared_help": "此連結不含任何金鑰。只有傳送者另行分享的密碼才能解密內容。",
 		"reveal": "使用一次查看次數並解密",
+		"open": "解密內容",
 		"revealing": "正在使用一次查看次數…",
 		"decrypting": "正在本機解密…",
+		"locked_password": "這個密碼無法開啟內容。加密的內容仍在此瀏覽器中，您可以再試一次，不會再使用查看次數。請不要關閉此頁面。",
+		"locked_link": "這個連結無法開啟內容，可能已損毀。加密的內容仍在此瀏覽器中。將完整連結貼到此分頁的網址列即可再試一次，不會再使用查看次數。請不要關閉此頁面。",
 		"fragment_help": "連結金鑰會留在此頁面網址的 # 後方，不會隨一般 HTTP 請求傳送。",
 		"missing_title": "這則內容已不在這裡。",
 		"missing_body": "內容可能已到期、查看完畢、遭到撤銷，或從未存在。",
 		"invalid_title": "這個私密連結不完整。",
 		"invalid_body": "請向傳送者索取完整網址，包括 # 後方的片段。",
 		"error_title": "無法開啟此內容。",
-		"consumed_error_title": "已使用一次查看次數，但解密失敗。",
-		"retry_info": "重新取得內容資訊",
 		"retry_consumed_help": "若傳送者允許多次查看，請先確認是否仍可查看，再重試。每次重試都會再使用一次查看次數。",
 		"retry_reveal": "重試前先確認是否可查看",
 		"create_new": "建立新的加密內容",
 		"decrypted": "已在此瀏覽器中解密",
 		"title": "您的內容",
+		"last_copy": "這是最後一次查看。伺服器已刪除內容，只有本頁面還保留著它。",
 		"copy_text": "複製文字",
 		"copy_failed": "無法存取剪貼簿。請手動選取並複製文字內容。",
 		"attachments": "附件（{count}）",
-		"preview": "預覽",
 		"close_preview": "關閉預覽",
+		"preview_failed": "此檔案無法在這裡顯示，請下載查看。",
 		"download": "下載",
 		"errors": {
 			"info": "無法載入內容資訊，未使用任何查看次數。",
-			"decrypt_consumed": "無法解密內容，此次查看次數已使用。請向傳送者確認密碼或完整連結。",
-			"consumed": "此內容已無法查看。內容可能已到期、遭到撤銷，或已達查看次數上限。",
 			"network": "查看時連線中斷，伺服器可能已使用這次查看次數。若內容只能查看一次，請先詢問傳送者再重試。",
 			"rate_limited": "目前來自您網路的請求過多，未使用任何查看次數。{retry}",
 			"reveal_consumed": "查看失敗，伺服器可能已使用這次查看次數。請先確認是否仍可查看，再重試。",
-			"password_required": "請輸入密碼以解密此內容。"
+			"unlimited": "開啟內容時網路或伺服器發生錯誤。沒有遺失任何內容，請再試一次。"
 		}
 	},
 	"short": {
-		"page_title": "短連結",
 		"resolving": "正在查詢此短代碼…",
 		"missing_title": "此短代碼沒有指向任何內容。",
 		"missing_body": "內容可能已到期、已被查看或遭撤銷。",
 		"invalid_title": "此短代碼無效。",
 		"invalid_body": "短代碼為 6 位數字，例如 /s/123456。",
 		"error_title": "查詢失敗。",
-		"error_body": "解析此代碼時網路或伺服器發生錯誤。請再試一次。"
+		"error_body": "解析此代碼時網路或伺服器發生錯誤。請再試一次。",
+		"paused": "管理者已暫停此站台的短連結。請改用完整連結。"
 	},
 	"about": {
 		"eyebrow": "{color}小巧的隱私工具",
@@ -214,7 +217,7 @@
 		"title": "關於 Nyanbin",
 		"lead": "Nyanbin 以加密且防竄改的內容分享文字與檔案，內容會在設定的時間或查看次數後到期。",
 		"how_title": "伺服器看得到什麼",
-		"how_body": "您的瀏覽器會加密文字內容、格式，以及每個附件的名稱、類型、大小與內容。伺服器只會看到內容 ID、協定版本、加密後的長度、到期時間，以及查看次數上限（如有設定）。連結金鑰會留在網址片段中。",
+		"how_body": "您的瀏覽器會加密文字內容、格式，以及每個附件的名稱、類型、大小與內容。伺服器會看到內容 ID、協定版本、加密後的長度、到期時間、查看次數上限（如有設定）、內容是否需要密碼，以及刪除權杖的雜湊值。連結金鑰會留在網址片段中。",
 		"limits_title": "限制",
 		"limits_body": "任何取得完整連結（以及密碼，如有設定）的人都能查看內容。惡意伺服器可能替換網頁應用程式，而請求時間與加密內容的大小仍然可見。請使用 HTTPS 與您信任的站台。",
 		"origin_title": "開放原始碼淵源",
@@ -227,5 +230,11 @@
 		"external": "此站台的站方資訊發布於另一個網址。",
 		"open": "開啟站方資訊",
 		"unavailable": "此站台未設定站方資訊網址。"
+	},
+	"error": {
+		"not_found_title": "此網址沒有內容。",
+		"not_found_body": "網址可能沒有複製完整。要開啟內容，您需要傳送者提供的完整連結。",
+		"title": "無法顯示此頁面。",
+		"body": "請重新載入頁面，或建立新內容。"
 	}
 }

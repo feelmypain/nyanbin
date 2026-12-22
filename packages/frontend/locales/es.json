@@ -9,7 +9,14 @@
 		"retry": "Intentar de nuevo",
 		"retry_when": "Vuelve a intentarlo {when}.",
 		"retry_later": "Vuelve a intentarlo más tarde.",
-		"working": "Procesando…"
+		"retry_now": "Ya puedes volver a intentarlo.",
+		"working": "Procesando…",
+		"rate_limited": "Hay demasiadas solicitudes desde tu red en este momento. {retry}",
+		"instance_unavailable": "Esta instancia de Nyanbin no está disponible.",
+		"insecure": "Esta página no se abrió con HTTPS, así que el navegador ha desactivado el cifrado que Nyanbin necesita. Ábrela con una dirección https://.",
+		"preview": "Vista previa",
+		"expires": "Caduca",
+		"short_link": "Enlace corto"
 	},
 	"nav": {
 		"label": "Navegación principal",
@@ -30,8 +37,18 @@
 		"pink": "Rosa"
 	},
 	"leave": {
-		"title": "¿Salir de la página del enlace secreto?",
-		"body": "Esta página es el único lugar donde se muestra este enlace. Cópialo o guárdalo primero si aún lo necesitas. No se puede recuperar más tarde.",
+		"link": {
+			"title": "¿Salir de la página del enlace secreto?",
+			"body": "Esta página es el único lugar donde se muestra este enlace. Cópialo o guárdalo primero si aún lo necesitas. No se puede recuperar más tarde."
+		},
+		"sealing": {
+			"title": "¿Salir antes de que el enlace esté listo?",
+			"body": "La nota aún se está creando. Si sales ahora, su enlace no se mostrará nunca."
+		},
+		"opening": {
+			"title": "¿Salir antes de que se abra la nota?",
+			"body": "Ya se ha consumido un acceso. Si sales ahora, se pierde."
+		},
 		"stay": "Quedarse en esta página",
 		"confirm": "Salir sin guardar"
 	},
@@ -46,11 +63,6 @@
 		"source": "Código fuente",
 		"markdown": "Markdown"
 	},
-	"expiry": {
-		"minutes": "{count, plural, one {# minuto} many {# de minutos} other {# minutos}}",
-		"hours": "{count, plural, one {# hora} many {# de horas} other {# horas}}",
-		"days": "{count, plural, one {# día} many {# de días} other {# días}}"
-	},
 	"create": {
 		"eyebrow": "Comparte en privado, sin complicaciones",
 		"title": "Guarda una nota en la caja {color}.",
@@ -60,10 +72,9 @@
 			"green": "verde",
 			"pink": "rosa"
 		},
-		"intro": "Escribe, adjunta y cifra en este navegador. El servidor solo recibe el sobre cifrado, su caducidad y su límite de accesos.",
+		"intro": "Escribe, adjunta y cifra en este navegador. El servidor recibe el sobre cifrado, su caducidad y su límite de accesos.",
 		"format": "Formato del texto",
 		"edit": "Editar",
-		"preview": "Vista previa",
 		"preview_empty": "La vista previa aparecerá aquí.",
 		"text_label": "Nota",
 		"text_help": "El texto, el formato elegido y los datos de los archivos adjuntos se cifran juntos.",
@@ -79,7 +90,6 @@
 		"password_help": "El enlace no lleva ningún secreto, así que solo esta contraseña puede descifrar la nota. Comparte la contraseña por separado.",
 		"how_title": "Cómo funciona el sobre sellado",
 		"how_body": "Nyanbin reserva primero un ID con una caducidad y un límite de accesos exactos. Después, tu navegador cifra la nota con AES-256-GCM, vincula el ID, la caducidad y el límite de accesos como datos autenticados y sube el resultado. Cualquiera que tenga el enlace completo, y la contraseña si la hay, puede abrir la nota.",
-		"files_count": "{count, plural, one {# archivo adjunto} many {# de archivos adjuntos} other {# archivos adjuntos}}",
 		"envelope_size": "Sobre cifrado: {bytes}",
 		"limit": "Límite del sobre en el servidor: {bytes}",
 		"over_limit": "Se supera el límite en {overage}. El elemento que más ocupa es: {name}.",
@@ -92,26 +102,24 @@
 			"uploading": "Subiendo el sobre…"
 		},
 		"errors": {
-			"empty": "Añade primero texto o un archivo adjunto.",
-			"status": "Esta instancia de Nyanbin no está disponible. Tu borrador permanece en este navegador.",
 			"expiry": "Elige un plazo de caducidad dentro del límite de esta instancia.",
 			"reads": "Elige un número de accesos dentro del límite de esta instancia.",
 			"too_large": "El sobre cifrado supera el tamaño permitido por esta instancia. Elimina un archivo adjunto o acorta la nota.",
-			"too_large_detail": "El sobre cifrado supera el límite del servidor en {overage}. El elemento que más ocupa es: {name}.",
 			"network": "No se pudo contactar con el servidor. Tu borrador permanece aquí; inténtalo de nuevo.",
 			"failed": "No se pudo crear la nota. Tu borrador no se ha borrado.",
 			"rate_limited": "Tu red ha alcanzado el límite de notas nuevas de esta instancia. Tu borrador permanece aquí. {retry}",
 			"storage_pressure": "A esta instancia casi no le queda espacio de almacenamiento. Prueba con una nota más pequeña o vuelve a intentarlo más tarde. Tu borrador permanece aquí.",
 			"writes_disabled": "Quien administra esta instancia ha pausado la creación de notas nuevas. Tu borrador permanece aquí; vuelve a intentarlo más tarde.",
 			"unavailable": "Esta instancia no está disponible temporalmente. Tu borrador permanece aquí; vuelve a intentarlo en un momento.",
-			"password": "Introduce una contraseña para proteger la nota.",
-			"file_name": "El nombre de un archivo adjunto no es válido. Cambia el nombre del archivo y vuelve a añadirlo.",
-			"duplicate_files": "Los nombres de los archivos adjuntos deben ser únicos. Elimina o cambia el nombre del duplicado «{name}»."
+			"file_name": "«{name}» no es un nombre válido para un archivo adjunto. Cambia el nombre del archivo y vuelve a añadirlo.",
+			"file_unreadable": "No se pudo leer «{name}». Quita el archivo y vuelve a añadirlo.",
+			"too_slow": "La subida tardó más de lo que permite el servidor. Tu borrador permanece aquí. Prueba con una nota más pequeña o una conexión más rápida."
 		},
 		"page_title": "Crear una nota cifrada",
 		"meta_description": "Comparte notas y archivos adjuntos cifrados mediante un enlace secreto con caducidad.",
 		"password_required": "Introduce una contraseña o desactiva la protección con contraseña.",
-		"loading_instance": "Cargando los límites y las funciones de esta instancia…"
+		"loading_instance": "Cargando los límites y las funciones de esta instancia…",
+		"draft_kept": "Tu borrador permanece en este navegador."
 	},
 	"files": {
 		"add": "Añadir archivos adjuntos",
@@ -123,16 +131,15 @@
 	},
 	"result": {
 		"step": "Sellada y lista",
-		"title": "Tu enlace secreto está listo.",
+		"title": "Tu enlace está listo.",
 		"bearer_warning": "Quien tenga esta URL completa puede consumir un acceso e intentar descifrar la nota.",
-		"share_link": "Enlace secreto completo",
+		"share_link": "Enlace completo",
 		"copy": "Copiar enlace",
 		"copied": "Copiado",
 		"copy_failed": "No se pudo acceder al portapapeles. Selecciona y copia manualmente el enlace completo.",
 		"open": "Abrir la página de la nota",
-		"qr_label": "Código QR que contiene el enlace secreto completo",
-		"qr_caption": "Generado localmente. El código QR contiene el mismo secreto que el enlace.",
-		"expires": "Caduca",
+		"qr_label": "Código QR que contiene el enlace completo",
+		"qr_caption": "Generado localmente. El código QR contiene el enlace completo.",
 		"reads": "Límite de accesos",
 		"unlimited_reads": "Sin límite",
 		"revoke_summary": "Controles del creador",
@@ -142,11 +149,9 @@
 		"revoked_title": "Nota revocada.",
 		"revoked_body": "El sobre cifrado ya no está disponible en el servidor.",
 		"create_another": "Crear otra nota",
-		"short_summary": "Enlace corto",
 		"short_help": "Crea un código /s/ corto para esta nota. Solo está disponible para notas protegidas con contraseña, porque los códigos cortos se pueden adivinar y la contraseña mantiene la nota sellada.",
 		"short_create": "Crear enlace corto",
 		"short_failed": "No se pudo crear el enlace corto. Puede que el servidor no esté disponible; vuelve a intentarlo más tarde.",
-		"short_rate_limited": "No se pudo crear el enlace corto porque tu red envió demasiadas solicitudes. {retry}",
 		"short_link": "Enlace corto (sin secreto)"
 	},
 	"show": {
@@ -154,54 +159,52 @@
 		"eyebrow": "Nota sellada encontrada",
 		"gate_title": "Cuando quieras.",
 		"consume_warning": "El servidor consume un acceso antes de que este navegador descifre la nota. Si la contraseña es incorrecta, el enlace está dañado o cierras la pestaña, ese acceso se pierde igualmente.",
-		"expires": "Caduca",
 		"remaining": "Accesos restantes",
 		"password_optional": "¿Quien envió la nota también te dio una contraseña?",
 		"password_help": "Solo algunos enlaces antiguos necesitan además una contraseña. Déjala en blanco salvo que quien envió la nota te haya dado una.",
-		"password_required_label": "Contraseña",
 		"password_required_help": "Esta nota está sellada con una contraseña. Introdúcela para descifrar.",
 		"password_shared_help": "Este enlace no contiene ningún secreto. Solo la contraseña, compartida por separado, puede descifrar la nota.",
 		"reveal": "Consumir un acceso y descifrar",
+		"open": "Descifrar la nota",
 		"revealing": "Consumiendo un acceso…",
 		"decrypting": "Descifrando localmente…",
+		"locked_password": "Esta contraseña no abre la nota. La nota cifrada sigue en este navegador, así que puedes volver a intentarlo sin consumir otro acceso. Deja esta página abierta.",
+		"locked_link": "Este enlace no abre la nota; probablemente esté dañado. La nota cifrada sigue en este navegador. Pega el enlace completo en la barra de direcciones de esta pestaña para volver a intentarlo sin consumir otro acceso. Deja esta página abierta.",
 		"fragment_help": "El secreto del enlace permanece después de # en la dirección de esta página y no se envía en las solicitudes HTTP normales.",
 		"missing_title": "Esta nota está durmiendo en otro lugar.",
 		"missing_body": "Puede haber caducado, haberse consumido o revocado, o quizá nunca existió.",
 		"invalid_title": "Este enlace secreto está incompleto.",
 		"invalid_body": "Pide a quien lo envió la URL completa, incluido el fragmento que aparece después de #.",
 		"error_title": "No se pudo abrir la nota.",
-		"consumed_error_title": "Se consumió un acceso, pero no se pudo descifrar la nota.",
-		"retry_info": "Volver a consultar la información de la nota",
 		"retry_consumed_help": "Si quien envió la nota permitió más de un acceso, comprueba su disponibilidad antes de volver a intentarlo. Cada intento consume otro acceso.",
 		"retry_reveal": "Comprobar disponibilidad antes de reintentar",
 		"create_new": "Crear una nota cifrada nueva",
 		"decrypted": "Descifrada en este navegador",
 		"title": "Tu nota",
+		"last_copy": "Ese fue el último acceso. El servidor ha borrado la nota, así que esta página tiene la única copia.",
 		"copy_text": "Copiar texto",
 		"copy_failed": "No se pudo acceder al portapapeles. Selecciona y copia manualmente el texto de la nota.",
 		"attachments": "Archivos adjuntos ({count})",
-		"preview": "Vista previa",
 		"close_preview": "Cerrar vista previa",
+		"preview_failed": "Este archivo no se puede mostrar aquí. Descárgalo.",
 		"download": "Descargar",
 		"errors": {
 			"info": "No se pudo cargar la información de la nota. No se consumió ningún acceso.",
-			"decrypt_consumed": "No se pudo descifrar la nota y este acceso ya se consumió. Verifica con quien envió la nota la contraseña o el enlace completo.",
-			"consumed": "La nota ya no está disponible. Puede haber caducado, haber sido revocada o haber alcanzado su límite de accesos.",
 			"network": "La conexión falló durante la apertura y es posible que el servidor ya haya consumido el acceso. Si la nota es de un solo acceso, consulta con quien la envió antes de reintentar.",
 			"rate_limited": "Hay demasiadas solicitudes desde tu red en este momento. No se consumió ningún acceso. {retry}",
 			"reveal_consumed": "La apertura falló y es posible que el servidor ya haya consumido el acceso. Comprueba la disponibilidad antes de volver a intentarlo.",
-			"password_required": "Introduce la contraseña para descifrar esta nota."
+			"unlimited": "La red o el servidor fallaron al abrir la nota. No se ha perdido nada; inténtalo de nuevo."
 		}
 	},
 	"short": {
-		"page_title": "Enlace corto",
 		"resolving": "Buscando este código corto…",
 		"missing_title": "Este código corto no lleva a ninguna parte.",
 		"missing_body": "La nota puede haber caducado, haberse consumido o haberse revocado.",
 		"invalid_title": "Este código corto no es válido.",
 		"invalid_body": "Los códigos cortos tienen 6 dígitos, por ejemplo /s/123456.",
 		"error_title": "La búsqueda falló.",
-		"error_body": "La red o el servidor fallaron al resolver este código. Inténtalo de nuevo."
+		"error_body": "La red o el servidor fallaron al resolver este código. Inténtalo de nuevo.",
+		"paused": "Quien administra esta instancia ha pausado los enlaces cortos. Usa el enlace completo."
 	},
 	"about": {
 		"eyebrow": "Una pequeña herramienta {color} de privacidad",
@@ -214,7 +217,7 @@
 		"title": "Acerca de Nyanbin",
 		"lead": "Nyanbin comparte texto y archivos como notas cifradas y protegidas contra manipulaciones, que caducan tras un tiempo o un número de accesos determinado.",
 		"how_title": "Qué ve el servidor",
-		"how_body": "Tu navegador cifra el texto de la nota, su formato y el nombre, el tipo, el tamaño y el contenido de cada adjunto. El servidor ve el ID de la nota, la versión del protocolo, la longitud cifrada, la caducidad y el límite de accesos, si lo hay. El secreto del enlace permanece en el fragmento de la URL.",
+		"how_body": "Tu navegador cifra el texto de la nota, su formato y el nombre, el tipo, el tamaño y el contenido de cada adjunto. El servidor ve el ID de la nota, la versión del protocolo, la longitud cifrada, la caducidad, el límite de accesos, si lo hay, si la nota necesita contraseña y un hash de su token de borrado. El secreto del enlace permanece en el fragmento de la URL.",
 		"limits_title": "Límites",
 		"limits_body": "Cualquiera que tenga el enlace completo, y la contraseña si la hay, puede abrir la nota. Un servidor malicioso podría sustituir la aplicación web, y el momento de las solicitudes y el tamaño de la nota cifrada siguen siendo visibles. Usa HTTPS y una instancia de confianza.",
 		"origin_title": "Origen de código abierto",
@@ -227,5 +230,11 @@
 		"external": "Esta instancia publica su aviso legal en otra dirección.",
 		"open": "Abrir aviso legal",
 		"unavailable": "No se ha configurado ninguna dirección para el aviso legal de esta instancia."
+	},
+	"error": {
+		"not_found_title": "No hay nada en esta dirección.",
+		"not_found_body": "Puede que la dirección se copiara incompleta. Para abrir una nota necesitas el enlace completo de quien la envió.",
+		"title": "No se pudo mostrar esta página.",
+		"body": "Vuelve a cargar la página o crea una nota nueva."
 	}
 }

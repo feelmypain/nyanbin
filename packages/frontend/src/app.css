@@ -103,13 +103,14 @@ details[open] > summary::after { transform: rotate(225deg) translateY(-15%); }
 button { min-height: 2.75rem; padding: var(--space-2) var(--space-4); box-shadow: var(--shadow-keyline); cursor: pointer; font-weight: 700; transition: border-color var(--duration-ui) var(--ease-out), background var(--duration-ui) var(--ease-out), transform var(--duration-fast) var(--ease-out); }
 button:hover:not(:disabled) { border-color: var(--accent-600); background: var(--surface-accent); transform: translateY(-1px); }
 button:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
-button[aria-pressed='true'] { border-color: var(--accent-700); background: var(--surface-strong); }
 button.primary { border-color: var(--accent-700); background: linear-gradient(180deg, var(--primary-start), var(--primary-end)); color: var(--on-primary); }
 button.primary:hover:not(:disabled) { background: linear-gradient(180deg, var(--primary-end), var(--accent-700)); }
 button.danger { border-color: var(--danger); background: var(--danger-surface); color: var(--danger); }
 button:disabled, input:disabled, select:disabled, textarea:disabled { border-color: var(--border); background: var(--surface-accent); color: var(--ink-muted); cursor: not-allowed; }
 /* The ring is a shadow, which forced colors remove; the transparent outline then shows instead. */
 :focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: var(--focus-ring) !important; }
+/* Focus that a script moves here, to be read out. There is nothing to operate, so there is no ring. */
+[tabindex='-1']:focus-visible { box-shadow: none !important; }
 a { color: var(--accent-700); text-decoration-thickness: .1em; text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: .16em; }
 h1, h2, h3 { margin: 0; font-family: var(--font-display); line-height: 1.15; }
@@ -123,7 +124,7 @@ label > span:first-child, .field-label { display: block; margin-bottom: var(--sp
 .panel { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-panel); }
 .notice { padding: var(--space-3) var(--space-4); border-inline-start: .25rem solid var(--accent-600); border-radius: var(--radius-sm); background: var(--surface-accent); }
 .notice.warning { border-color: var(--warning); background: var(--warning-surface); color: var(--warning); }
-.notice.error, .error-text { border-color: var(--danger); background: var(--danger-surface); color: var(--danger); }
+.notice.error { border-color: var(--danger); background: var(--danger-surface); color: var(--danger); }
 .notice.success { border-color: var(--success); background: var(--success-surface); color: var(--success); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .skip-link { position: fixed; z-index: 100; inset-block-start: var(--space-2); inset-inline-start: var(--space-2); padding: var(--space-2) var(--space-4); border-radius: var(--radius-sm); background: var(--surface); transform: translateY(-200%); }

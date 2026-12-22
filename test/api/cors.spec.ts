@@ -1,69 +1,41 @@
 import { expect, test } from '@playwright/test'
 import { OPS_SERVER, SERVER, waitReady } from '../utils'
 
-const ALLOWED_ORIGIN = 'https://allowed.example'
+const LISTED = 'https://allowed.example'
 
-async function preflight(server: string, origin: string): Promise<Response> {
-  return fetch(`${server}/api/status`, {
-    method: 'OPTIONS',
-    headers: {
-      origin,
-      'access-control-request-method': 'GET',
-      'access-control-request-headers': 'content-type',
-    },
-  })
+/** What the answers to a preflight and to a request from `origin` say about other origins. */
+async function ask(server: string, origin: string) {
+  const preflight = { 'access-control-request-method': 'GET', 'access-control-request-headers': 'content-type' }
+  const answers = await Promise.all([
+    fetch(`${server}/api/status`, { method: 'OPTIONS', headers: { origin, ...preflight } }),
+    fetch(`${server}/api/status`, { headers: { origin } }),
+  ])
+  // A proxy in between may let an answer vary with other things than the origin.
+  const about = /^(access-control|cross-origin-resource)-|^vary: origin$/
+  return answers.map(({ status, headers }) => ({
+    status,
+    ...Object.fromEntries([...headers].filter((header) => about.test(header.join(': ')))),
+  }))
 }
 
-test.describe('CORS disabled (default instance)', () => {
-  test('preflight yields no access-control-allow-origin', async () => {
-    const response = await preflight(SERVER, ALLOWED_ORIGIN)
-    expect(response.headers.get('access-control-allow-origin')).toBeNull()
-  })
-
-  test('simple cross-origin GET yields no access-control-allow-origin', async () => {
-    const response = await fetch(`${SERVER}/api/status`, { headers: { origin: ALLOWED_ORIGIN } })
-    expect(response.status).toBe(200)
-    expect(response.headers.get('access-control-allow-origin')).toBeNull()
-  })
+test('no other origin has access by default', async () => {
+  const closed = { 'cross-origin-resource-policy': 'same-origin' }
+  expect(await ask(SERVER, LISTED)).toEqual([{ status: 405, ...closed }, { status: 200, ...closed }])
 })
 
-test.describe('CORS allowlist instance', () => {
-  test.beforeAll(async () => {
-    await waitReady(OPS_SERVER)
-  })
-
-  test('preflight from an allowed origin grants exactly that origin', async () => {
-    const response = await preflight(OPS_SERVER, ALLOWED_ORIGIN)
-    expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
-
-    const methods = (response.headers.get('access-control-allow-methods') ?? '')
-      .split(',')
-      .map((method) => method.trim().toUpperCase())
-    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) expect(methods).toContain(method)
-
-    const headers = (response.headers.get('access-control-allow-headers') ?? '').toLowerCase()
-    expect(headers).toContain('content-type')
-    expect(response.headers.get('access-control-max-age')).toBe('600')
-    // Zero-knowledge API: no cookies, no credentialed CORS. Ever.
-    expect(response.headers.get('access-control-allow-credentials')).toBeNull()
-  })
-
-  test('preflight from a foreign origin is not granted', async () => {
-    const response = await preflight(OPS_SERVER, 'https://evil.example')
-    expect(response.headers.get('access-control-allow-origin')).toBeNull()
-  })
-
-  test('simple GET from the allowed origin echoes the origin and varies on it', async () => {
-    const response = await fetch(`${OPS_SERVER}/api/status`, { headers: { origin: ALLOWED_ORIGIN } })
-    expect(response.status).toBe(200)
-    expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
-    expect(response.headers.get('access-control-expose-headers')).toBe('retry-after')
-    const vary = (response.headers.get('vary') ?? '').toLowerCase()
-    expect(vary).toContain('origin')
-  })
-
-  test('API responses are marked cross-origin resources', async () => {
-    const response = await fetch(`${OPS_SERVER}/api/status`)
-    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin')
-  })
+test('an instance with a list of origins lets in those, without credentials, and no others', async () => {
+  await waitReady(OPS_SERVER)
+  const open = { 'cross-origin-resource-policy': 'cross-origin', vary: 'origin' }
+  expect(await ask(OPS_SERVER, 'https://evil.example')).toEqual([{ status: 204, ...open }, { status: 200, ...open }])
+  expect(await ask(OPS_SERVER, LISTED)).toEqual([
+    {
+      status: 204,
+      ...open,
+      'access-control-allow-origin': LISTED,
+      'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'access-control-allow-headers': 'content-type',
+      'access-control-max-age': '600',
+    },
+    { status: 200, ...open, 'access-control-allow-origin': LISTED, 'access-control-expose-headers': 'retry-after' },
+  ])
 })

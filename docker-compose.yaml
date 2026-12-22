@@ -12,7 +12,9 @@ services:
       - --maxmemory-policy
       - noeviction
     tmpfs:
-      - /data:size=${VALKEY_TMPFS_SIZE:-268435456},mode=0700
+      # Nothing is written here, so the size is no setting. Changing this service makes
+      # Compose recreate Valkey on the next update, and that deletes every note.
+      - /data:size=268435456,mode=0700
     read_only: true
     security_opt:
       - no-new-privileges:true

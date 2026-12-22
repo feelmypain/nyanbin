@@ -6,25 +6,25 @@
   "type": "module",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./shared": {
-      "import": "./dist/shared/shared.js",
-      "types": "./dist/shared/shared.d.ts"
+      "types": "./dist/shared/shared.d.ts",
+      "default": "./dist/shared/shared.js"
     },
     "./shared/api": {
-      "import": "./dist/shared/api.js",
-      "types": "./dist/shared/api.d.ts"
+      "types": "./dist/shared/api.d.ts",
+      "default": "./dist/shared/api.js"
     },
     "./shared/protocol": {
-      "import": "./dist/shared/protocol.js",
-      "types": "./dist/shared/protocol.d.ts"
+      "types": "./dist/shared/protocol.d.ts",
+      "default": "./dist/shared/protocol.js"
     }
   },
   "types": "./dist/index.d.ts",
   "bin": {
-    "nyanbin": "./dist/cli.cjs"
+    "nyanbin": "./dist/cli.js"
   },
   "files": [
     "dist",
@@ -34,25 +34,22 @@
     "DEPENDENCY_LICENSES.csv"
   ],
   "scripts": {
-    "build": "tsc && node build.js",
-    "dev": "node build.js --watch",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "dev": "tsc --watch",
     "test": "pnpm build && node --test test/*.test.mjs",
     "prepack": "node ../../scripts/package-cli-legal.mjs",
-    "prepublishOnly": "run-s build"
+    "prepublishOnly": "pnpm build"
   },
   "dependencies": {
     "@commander-js/extra-typings": "^12.1.0",
+    "@inquirer/checkbox": "^4.3.2",
     "commander": "^12.1.0",
-    "inquirer": "^9.3.8",
     "mime": "^4.1.0",
-    "pretty-bytes": "^6.1.1"
+    "pretty-bytes": "^7.1.0"
   },
   "devDependencies": {
-    "@types/inquirer": "^9.0.9",
-    "@types/mime": "^4.0.0",
     "@types/node": "^24.12.4",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3"
+    "typescript": "^6.0.3"
   },
   "engines": {
     "node": ">=22"

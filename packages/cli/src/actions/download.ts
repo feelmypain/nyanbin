@@ -122,25 +122,20 @@ function isInteractive(): boolean {
 }
 
 async function askWhichFiles(files: readonly PrivateFile[]): Promise<PrivateFile[]> {
-  // Loaded here, not at the top: inquirer is an ES module, and a hoisted
-  // require() from the CommonJS bin breaks every command on Node.js 22.0 to
-  // 22.11 and leaves `.default` as the module namespace on later versions.
-  const { createPromptModule } = await import('inquirer')
-  // Drawn on stderr so that stdout carries nothing but note text.
-  const prompt = createPromptModule({ output: process.stderr })
-  const { names } = await prompt<{ names: string[] }>([
+  const { default: checkbox } = await import('@inquirer/checkbox')
+  return checkbox(
     {
-      type: 'checkbox',
       message: 'Which files should be saved?',
-      name: 'names',
       choices: files.map((file) => ({
-        value: file.name,
+        value: file,
         name: `${escapeTerminalLine(file.name)} - ${escapeTerminalLine(file.type)} - ${pretty(file.size, { binary: true })}`,
+        short: escapeTerminalLine(file.name),
         checked: true,
       })),
     },
-  ])
-  return files.filter((file) => names.includes(file.name))
+    // Drawn on stderr so that stdout carries nothing but note text.
+    { output: process.stderr }
+  )
 }
 
 async function selectFiles(files: PrivateFile[], ask: boolean): Promise<PrivateFile[]> {

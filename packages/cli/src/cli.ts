@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { readFileSync } from 'node:fs'
+
 import { Argument, Option, program } from '@commander-js/extra-typings'
 import prettyBytes from 'pretty-bytes'
 
@@ -29,9 +31,7 @@ const link = new Argument('<url>', 'Nyanbin note URL').argParser(parseURL)
 
 if (Number(process.versions.node.split('.')[0]) < 22) exit('Nyanbin requires Node.js 22 or newer')
 
-// Injected by the package build.
-// @ts-expect-error build-time constant
-const version: string = VERSION
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
 program.name('nyanbin').description('Create and open end-to-end encrypted Nyanbin notes').version(version)
 

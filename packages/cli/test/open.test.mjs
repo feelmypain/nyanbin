@@ -6,10 +6,11 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 import { buildNoteUrl, encodeBase64Url, encryptPayload, localFileName } from '../dist/index.js'
 
-const bin = resolve('dist/cli.cjs')
+const bin = resolve('dist/cli.js')
 const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
 const id = '0123456789abcdefghijklmnopqrstuv'
 const lifecycle = { expiresAt: Date.now() + 3_600_000, maxReads: 3 }
@@ -148,11 +149,11 @@ test('every command loads without require(esm), as on Node.js 22.0 to 22.11', as
   }
 })
 
-// Drives the checkbox prompt of the CommonJS build, which the bin bundles,
-// through a stand-in terminal: untick the first file, then confirm.
+// Drives the checkbox prompt through a stand-in terminal. The keys come as
+// JSON; without any, the terminal goes away instead.
 const promptDriver = `
-const { PassThrough } = require('node:stream')
-const [index, directory] = process.argv.slice(1)
+import { PassThrough } from 'node:stream'
+const [index, directory, keys] = process.argv.slice(1)
 const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return this } })
 Object.defineProperty(process, 'stdin', { configurable: true, value: input })
 Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: true })
@@ -164,11 +165,11 @@ const writeError = process.stderr.write.bind(process.stderr)
 process.stderr.write = (chunk, ...rest) => {
   if (!asked && String(chunk).includes('Which files should be saved?')) {
     asked = true
-    setImmediate(() => input.write(' \\r'))
+    setImmediate(() => keys ? input.write(JSON.parse(keys)) : input.end())
   }
   return writeError(chunk, ...rest)
 }
-const { encodeBase64Url, saveFiles } = require(index)
+const { encodeBase64Url, saveFiles } = await import(index)
 const file = (name, text) => ({ name, type: 'text/plain', size: text.length, data: encodeBase64Url(Buffer.from(text)) })
 const timer = setTimeout(() => { report(JSON.stringify({ error: 'the prompt never finished' })); process.exit(1) }, 15000)
 saveFiles({ kind: 'text', format: 'plain', text: '', files: [file('one.txt', '1'), file('two.txt', '2')] }, false, directory).then(
@@ -177,10 +178,15 @@ saveFiles({ kind: 'text', format: 'plain', text: '', files: [file('one.txt', '1'
 )
 `
 
-test('the file prompt works from the CommonJS build and draws only on stderr', async (t) => {
+function runPrompt(directory, keys, flags = []) {
+  return runNode([...flags, '--input-type=module', '-e', promptDriver, pathToFileURL(resolve('dist/index.js')).href, directory, ...(keys ? [JSON.stringify(keys)] : [])])
+}
+
+test('the file prompt draws only on stderr', async (t) => {
   for (const flags of withoutRequireEsm) {
     const directory = await temporaryDirectory(t)
-    const result = await runNode([...flags, '-e', promptDriver, resolve('dist/index.cjs'), directory])
+    // Untick the first file, then confirm.
+    const result = await runPrompt(directory, ' \r', flags)
     assert.equal(result.code, 0, result.stderr)
     const outcome = JSON.parse(result.stdout)
     assert.equal(outcome.error, undefined, outcome.error)

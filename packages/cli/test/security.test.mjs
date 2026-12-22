@@ -48,7 +48,7 @@ function directoryLink(target, path) {
   return symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 }
 async function runCli(arguments_, inputChunks = []) {
-  const child = spawn(process.execPath, [resolve('dist/cli.cjs'), ...arguments_], { cwd: resolve('.'), stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [resolve('dist/cli.js'), ...arguments_], { cwd: resolve('.'), stdio: ['pipe', 'pipe', 'pipe'] })
   const stdout = [], stderr = []
   child.stdout.on('data', (chunk) => stdout.push(chunk))
   child.stderr.on('data', (chunk) => stderr.push(chunk))

@@ -1,13 +1,12 @@
 {
   "compilerOptions": {
     "target": "es2022",
-    "module": "es2022",
-    "moduleResolution": "Bundler",
-    "declaration": true,
-    "emitDeclarationOnly": true,
+    "module": "nodenext",
+    "types": ["node"],
     "strict": true,
-    "outDir": "./dist",
+    "declaration": true,
     "rootDir": "./src",
-    "allowSyntheticDefaultImports": true
-  }
+    "outDir": "./dist"
+  },
+  "include": ["src"]
 }

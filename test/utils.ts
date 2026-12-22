@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
+import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { getFileChecksum } from './files'
 import {
@@ -213,10 +214,11 @@ export async function expectNoteMissing(link: string): Promise<void> {
   expect([404, 410]).toContain(response.status)
 }
 
+// Started through Node, because only a POSIX system can start a script by its path.
+const CLI_SCRIPT = resolve('packages/cli/dist/cli.js')
+
 export async function CLI(...args: string[]) {
-  return exec('./packages/cli/dist/cli.cjs', args, {
-    env: { ...process.env, NYANBIN_SERVER: SERVER },
-  })
+  return CLIAt(process.cwd(), ...args)
 }
 
 export function getLinkFromCLI(output: string): string {
@@ -232,7 +234,7 @@ export function getDeleteTokenFromCLI(output: string): string {
 }
 
 export async function CLIAt(cwd: string, ...args: string[]) {
-  return exec(`${process.cwd()}/packages/cli/dist/cli.cjs`, args, {
+  return exec(process.execPath, [CLI_SCRIPT, ...args], {
     cwd,
     env: { ...process.env, NYANBIN_SERVER: SERVER },
   })

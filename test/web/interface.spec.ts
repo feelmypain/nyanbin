@@ -94,9 +94,10 @@ test('the result carries the exact link, on the clipboard and as a QR code', asy
   await expect(page.getByTestId('copy-link')).toHaveText('Copy link')
 })
 
-test('the expiry shown is the one that the server keeps', async ({ page }) => {
-  const link = await createNoteSuccessfully(page, { text: 'Six hours.', expiresIn: 21_600 })
+test('expiry and read limit are kept as chosen, and the expiry shown is that of the server', async ({ page }) => {
+  const link = await createNoteSuccessfully(page, { text: 'Six hours.', expiresIn: 21_600, maxReads: 7 })
   const { lifecycle } = await (await fetch(`${SERVER}/api/notes/${parseNoteLink(link).id}`)).json()
+  expect(lifecycle.remainingReads).toBe(7)
   expect(Math.abs(lifecycle.expiresAt - Date.now() - 21_600_000)).toBeLessThan(60_000)
   const expiry = await page.evaluate(
     (time) => new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(time),

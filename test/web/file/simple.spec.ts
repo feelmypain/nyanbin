@@ -1,12 +1,16 @@
 import { expect, test } from '@playwright/test'
-import { Files, getFileChecksum } from '../../files'
-import { checkLinkForDownload, createNoteSuccessfully, reveal } from '../../utils'
+import { basename } from 'node:path'
+import { Files } from '../../files'
+import { checkDownload, createNoteSuccessfully, reveal } from '../../utils'
 
 test.describe('web file flow', () => {
-  test('encrypts file metadata and downloads identical bytes', async ({ page }) => {
-    const checksum = await getFileChecksum(Files.PDF)
-    const link = await createNoteSuccessfully(page, { text: 'Attached document', files: [Files.PDF] })
-    await checkLinkForDownload(page, { link, checksum })
+  test('one reveal exposes multiple independently downloadable files', async ({ page }) => {
+    const files = [Files.PDF, Files.Image]
+    await reveal(page, await createNoteSuccessfully(page, { text: 'Two attachments', files }))
+    for (const [index, file] of files.entries()) {
+      await expect(page.getByTestId('revealed-files')).toContainText(basename(file))
+      await checkDownload(page, index, file)
+    }
   })
 
   test('shows only safe local previews after reveal', async ({ page }) => {

@@ -66,6 +66,16 @@ test('a file gets a name that every system takes', async ({ page }) => {
   await expect(files.nth(1)).toContainText('_aux.txt')
 })
 
+test('a second attachment with a taken name gets a numbered one', async ({ page }) => {
+  await page.goto('/')
+  for (const name of ['notes.txt', 'notes.txt']) await page.getByTestId('file-upload').setInputFiles(text(name))
+  await page.getByTestId('create-button').click()
+  await reveal(page, await page.getByTestId('share-link').inputValue())
+  const files = page.getByTestId('revealed-files').getByRole('listitem')
+  await expect(files.nth(0)).toContainText('notes.txt')
+  await expect(files.nth(1)).toContainText('notes-2.txt')
+})
+
 test('a file type that the envelope does not take does not stop the note', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('file-upload').setInputFiles([text('a.txt', 'text/plain; charset=utf-8'), text('b.bin', 'strange')])
@@ -117,9 +127,14 @@ test.describe('pasting', () => {
     await expect(page.getByTestId('field-expiry')).toBeEnabled()
   })
 
-  test('works without a field in focus', async ({ page }) => {
+  test('works without a field in focus, one picture after another', async ({ page }) => {
     await paste(page, 'body', {})
-    await expect(page.getByTestId('attachment-list')).toContainText('image.png')
+    await paste(page, 'body', {})
+    const files = page.getByTestId('attachment-list').getByRole('listitem')
+    await expect(files.nth(0)).toContainText('image.png')
+    await expect(files.nth(1)).toContainText('image-2.png')
+    await page.getByTestId('create-button').click()
+    await expect(page.getByTestId('create-result')).toBeVisible()
   })
 
   test('takes the text that an office program copied, not its picture', async ({ page }) => {

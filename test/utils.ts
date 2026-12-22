@@ -208,12 +208,7 @@ export async function reveal(page: Page, link: string, password?: string): Promi
   await page.goto('about:blank')
   await page.goto(link)
   await expect(page.getByTestId('reveal-gate')).toBeVisible()
-  if (password) {
-    // A link that carries a secret folds the password of older links away.
-    const field = page.getByTestId('show-note-password')
-    if (!(await field.isVisible())) await page.getByTestId('show-note-password-toggle').click()
-    await field.fill(password)
-  }
+  if (password) await page.getByTestId('show-note-password').fill(password)
   await page.getByTestId('show-note-button').click()
   await expect(page.getByTestId('result')).toBeVisible()
 }
@@ -226,31 +221,19 @@ export async function checkLinkForText(
   await expect(page.getByTestId('result')).toContainText(options.text)
 }
 
-export async function checkLinkForDownload(
-  page: Page,
-  options: { link: string; index?: number; checksum: string; password?: string },
-): Promise<void> {
-  await reveal(page, options.link, options.password)
+/** Downloads a file of a revealed note, and compares it with the original. */
+export async function checkDownload(page: Page, index: number, original: string): Promise<void> {
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByTestId(`download-file-${options.index ?? 0}`).click(),
+    page.getByTestId(`download-file-${index}`).click(),
   ])
-  const path = await download.path()
-  if (!path) throw new Error('Download failed')
-  expect(await getFileChecksum(path)).toBe(options.checksum)
+  expect(await getFileChecksum(await download.path())).toBe(await getFileChecksum(original))
 }
 
-export function parseNoteLink(link: string): { server: string; id: string; secret?: string } {
-  const url = new URL(link)
-  const match = /^\/note\/([A-Za-z0-9]{32})$/.exec(url.pathname)
+export function parseNoteLink(link: string): { id: string } {
+  const match = /^\/note\/([A-Za-z0-9]{32})$/.exec(new URL(link).pathname)
   if (!match) throw new Error(`Invalid Nyanbin note link: ${link}`)
-  return { server: url.origin, id: match[1], ...(url.hash ? { secret: url.hash.slice(1) } : {}) }
-}
-
-export async function expectNoteMissing(link: string): Promise<void> {
-  const { server, id } = parseNoteLink(link)
-  const response = await fetch(`${server}/api/notes/${id}`)
-  expect(response.status).toBe(404)
+  return { id: match[1] }
 }
 
 // Started through Node, because only a POSIX system can start a script by its path.

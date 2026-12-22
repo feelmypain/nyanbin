@@ -5,12 +5,12 @@ const text = 'Browser and CLI must decrypt the exact same authenticated envelope
 
 test.describe('browser and CLI text interoperability', () => {
   test('CLI creates, browser reveals', async ({ page }) => {
-    const created = await CLI('create', 'text', text, '--format', 'markdown', '--max-reads', '1')
+    const created = await CLI('create', 'text', text, '--format', 'source', '--max-reads', '1')
     await checkLinkForText(page, { link: getLinkFromCLI(created.stdout), text })
   })
 
   test('browser creates, CLI opens', async ({ page }) => {
-    const link = await createNoteSuccessfully(page, { text, format: 'source' })
+    const link = await createNoteSuccessfully(page, { text, format: 'markdown' })
     const opened = await CLI('open', link)
     expect(opened.stdout).toContain(text)
   })

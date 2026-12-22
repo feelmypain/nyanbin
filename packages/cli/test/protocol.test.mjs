@@ -204,14 +204,8 @@ test('a v1.4.0 note keyed by its link secret and password still opens', async ()
 
 // A small seeded generator keeps failures reproducible.
 function random(seed) {
-  let state = seed >>> 0
-  return (limit) => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let value = state
-    value = Math.imul(value ^ (value >>> 15), value | 1)
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
-    return (((value ^ (value >>> 14)) >>> 0) % limit)
-  }
+  let state = seed
+  return (limit) => (state = (state * 48_271) % 2_147_483_647) % limit
 }
 
 function outcome(operation) {
@@ -370,10 +364,9 @@ test('a name is changed only as far as it takes to be portable', () => {
 test('every name can be made portable', () => {
   // Joined at random, these reach every rule, and the cases where mending one fault makes another.
   const parts = ['.', ' ', '/', ':', '\\', '\n', '\u202e', '猫', '🐈', 'a', 'CON', 'com1', 'nul', '.txt', `.${'x'.repeat(250)}`, ' '.repeat(260), 'é'.repeat(120), '\ud800']
-  let seed = 1
-  const random = (limit) => (seed = (seed * 48_271) % 2_147_483_647) % limit
+  const next = random(1)
   for (let round = 0; round < 20_000; round += 1) {
-    const name = Array.from({ length: random(6) }, () => parts[random(parts.length)]).join('')
+    const name = Array.from({ length: next(6) }, () => parts[next(parts.length)]).join('')
     assert.doesNotThrow(() => validatePortableFilename(portableFilename(name)), JSON.stringify(name))
   }
   assert.equal(portableFilename('x'.repeat(1_000_000)), 'x'.repeat(255))

@@ -7,11 +7,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
 import { parseDuration } from '../dist/utils/parsers.js'
-import { deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { INFO, deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 const RESERVE = 'POST /api/notes/reserve'
 const COMMIT = `PUT /api/notes/${id}`
-const INFO = `GET /api/notes/${id}`
 const TWO_LINES = /^Note: (\S+)\nDelete token: (\S+)\n$/
 
 // A server that takes every note. `routes` replaces single answers.

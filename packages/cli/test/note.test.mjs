@@ -5,7 +5,6 @@ import {
   UnconfirmedNoteError,
   createAPI,
   decryptPayload,
-  encodeBase64Url,
   freeFilename,
   markFilename,
   parseNoteReference,
@@ -14,14 +13,9 @@ import {
   sealedFileBytes,
   sealedTextBytes,
 } from '../dist/shared/shared.js'
+import { deleteToken, file, id, json, lifecycle, note } from './helpers.mjs'
 
-const id = '0123456789abcdefghijklmnopqrstuv'
-const deleteToken = encodeBase64Url(new Uint8Array(32).fill(7))
-const lifecycle = { expiresAt: 1_900_000_000_000, maxReads: 2 }
-const file = { name: 'né.txt', type: 'text/plain', size: 5, data: encodeBase64Url(new TextEncoder().encode('hello')) }
-const payload = { kind: 'text', format: 'plain', text: 'nya "quoted"\n✓', files: [file, { ...file, name: 'b.txt' }] }
-
-const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+const payload = note('nya "quoted"\n✓', [file('né.txt', 'hello'), file('b.txt', 'hello')])
 const refusal = (status, code) => json({ code, message: code }, status)
 
 const missing = () => refusal(404, 'note_not_found')
@@ -71,7 +65,7 @@ test('a password note gets a bare link', async () => {
 })
 
 test('the envelope size is known before encryption', async () => {
-  for (const files of [[], [file], payload.files]) {
+  for (const files of [[], payload.files.slice(0, 1), payload.files]) {
     for (const format of ['plain', 'source', 'markdown']) {
       const { api, seen } = server({ commit: () => json({ id }, 201) })
       await sealNote({ ...payload, format, files }, { expiresIn: 60 }, api)

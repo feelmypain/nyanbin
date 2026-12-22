@@ -4,21 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { buildNoteUrl, buildShortUrl, encodeBase64Url, encryptPayload, saveFiles } from '../dist/index.js'
-import { deleteToken, id, info, lifecycle, lost, moveTemporary, recording, runCli, startServer, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
-
-const INFO = `GET /api/notes/${id}`
-const REVEAL = `POST /api/notes/${id}/reveal`
-const secret = new Uint8Array(32).fill(9)
-const file = (name, text) => ({ name, type: 'text/plain', size: text.length, data: encodeBase64Url(Buffer.from(text)) })
-const note = (text, files = []) => ({ kind: 'text', format: 'plain', text, files })
-const reveals = ({ seen }) => seen.filter(({ route }) => route === REVEAL).length
-
-async function noteServer(t, payload, { password, ...routes } = {}) {
-  const envelope = await encryptPayload(payload, { id, lifecycle, ...(password ? { password } : { secret }) })
-  const server = await startServer(t, { [INFO]: { ...info, passwordProtected: Boolean(password) }, [REVEAL]: { protocol: 1, envelope }, ...routes })
-  return { ...server, link: buildNoteUrl(server.origin, id, password ? undefined : secret) }
-}
+import { buildNoteUrl, buildShortUrl, saveFiles } from '../dist/index.js'
+import { REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, runCli, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 // Lets the first attempts to write a file fail halfway, as on a full disk.
 async function fillDisk(t, failures) {
@@ -37,7 +24,7 @@ test('a link without its secret is refused before a read is spent, whatever pass
   const result = await runCli(['open', buildNoteUrl(server.origin, id), '--password', 'neko'])
   assert.equal(result.code, 1)
   assert.match(result.stderr, /this link is incomplete.*No read was used\./)
-  assert.equal(reveals(server), 0)
+  assert.equal(server.reveals(), 0)
 })
 
 test('open and delete follow a short link, with or without a query string', async (t) => {

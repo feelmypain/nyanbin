@@ -39,10 +39,11 @@ local function count(name)
   if total == 1 then redis.call('EXPIRE', key, 7200) end
   return total
 end
--- For scripts that must work in a full store, because reading and deleting
--- notes is what gives memory back. Once Valkey has reached `maxmemory`, it
--- refuses a script's first write if that can take memory, but none after
--- it. Deleting a key that never exists is a first write that takes none.
+-- For scripts that must work in a full store: reading and deleting notes is
+-- what gives memory back, and an operator has to get in. Once Valkey has
+-- reached `maxmemory`, it refuses a script's first write if that can take
+-- memory, but none after it. Deleting a key that never exists is a first
+-- write that takes none.
 local function write_when_full()
   redis.call('DEL', prefix .. 'never-set')
 end
@@ -320,9 +321,10 @@ local function limited(by_client, wait)
   if by_client then note_refusal(operation, bucket) else count(operation .. '_limited_global') end
   return {'limited', tostring(math.ceil(wait / 1000))}
 end
-if ARGV[10] == '1' then write_when_full() end
+local disabled = ARGV[9] ~= '' and switch_state(ARGV[9]) ~= 'off'
+if disabled or ARGV[10] == '1' then write_when_full() end
 count(operation)
-if ARGV[9] ~= '' and switch_state(ARGV[9]) ~= 'off' then
+if disabled then
   count(operation .. '_disabled')
   return {'disabled'}
 end
@@ -343,6 +345,14 @@ if ARGV[11] ~= '' then redis.call('EXPIRE', prefix .. 'reservation:' .. ARGV[11]
 return {'ok', string.format('%.0f', now_ms)}
 "#;
 
+// KEYS: 1 what an operator or the server turns on
+// ARGV: 2 seconds it stays on (0 = until it is turned off)
+const TURN_ON_SCRIPT: &str = r#"
+write_when_full()
+redis.call('SET', KEYS[1], '1')
+if ARGV[2] ~= '0' then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+"#;
+
 // Returns {1 while more expired notes wait, bytes held}.
 const REAP_SCRIPT: &str = r#"
 local more = reap()
@@ -361,6 +371,7 @@ while true do
   end
   start = start + 1000
 end
+write_when_full()
 redis.call('SET', meter_key, total)
 return {total, redis.call('ZCARD', expiry_key)}
 "#;
@@ -371,6 +382,7 @@ return {total, redis.call('ZCARD', expiry_key)}
 // holds under another measure, such as the decoded bytes that earlier
 // releases recorded. A note deleted since it was measured is skipped.
 const ADOPT_SCRIPT: &str = r#"
+write_when_full()
 for index, note_key in ipairs(KEYS) do
   local expires_at = tonumber(redis.call('HGET', note_key, 'expires_at'))
   if expires_at then hold(ARGV[index * 2], expires_at, tonumber(ARGV[index * 2 + 1])) end
@@ -405,6 +417,7 @@ static SHORT_CREATE: LazyLock<Script> =
 static SHORT_RESOLVE: LazyLock<Script> =
     LazyLock::new(|| script(&[NOTE_LUA, LIMITS_LUA, SHORT_RESOLVE_SCRIPT]));
 static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| script(&[LIMITS_LUA, RATE_LIMIT_SCRIPT]));
+static TURN_ON: LazyLock<Script> = LazyLock::new(|| script(&[TURN_ON_SCRIPT]));
 static REAP: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, REAP_SCRIPT]));
 static RECOUNT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, RECOUNT_SCRIPT]));
 static ADOPT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, ADOPT_SCRIPT]));
@@ -855,19 +868,23 @@ impl Store {
         Ok(values.map(|value| value.as_deref() == Some("1")))
     }
 
+    /// Without a duration, it stays on until somebody turns it off.
+    async fn turn_on(&self, key: String, lasts: Option<Duration>) -> Result<(), StoreError> {
+        let seconds = lasts.map_or(0, |lasts| lasts.as_secs().max(1));
+        self.run(self.call(&TURN_ON).key(key).arg(seconds)).await
+    }
+
     pub async fn set_switch(&self, switch: Switch, on: bool) -> Result<(), StoreError> {
         let key = self.switch_key(switch);
         if on {
-            self.query(redis::cmd("SET").arg(key).arg(1)).await
+            self.turn_on(key, None).await
         } else {
             self.query(redis::cmd("DEL").arg(key)).await
         }
     }
 
     pub async fn block_bucket(&self, bucket: &str, ttl: Duration) -> Result<(), StoreError> {
-        let mut set = redis::cmd("SET");
-        set.arg(self.key("block", bucket)).arg(1);
-        self.query(set.arg("EX").arg(ttl.as_secs().max(1))).await
+        self.turn_on(self.key("block", bucket), Some(ttl)).await
     }
 
     pub async fn unblock_bucket(&self, bucket: &str) -> Result<bool, StoreError> {
@@ -941,7 +958,7 @@ impl Store {
             let () = self.run(self.call(&DROP).arg(page)).await?;
         }
         let snapshot = self.recount_meter().await?;
-        let () = self.query(redis::cmd("SET").arg(&measured).arg(1)).await?;
+        self.turn_on(measured, None).await?;
         Ok(snapshot)
     }
 

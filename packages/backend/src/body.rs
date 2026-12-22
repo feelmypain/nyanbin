@@ -26,8 +26,9 @@ use std::{
 
 use crate::stream::Patience;
 
-/// The most that is read of a body only to throw it away.
-const MOST_DISCARDED: u64 = 8 << 20;
+/// The most that is read of a body only to throw it away. The largest upload
+/// that any setting allows, 16 MiB in base64, fits.
+const MOST_DISCARDED: u64 = 24 << 20;
 
 /// How far a request body has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,8 +250,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_waits_until_the_request_has_arrived() {
-        let (outcome, _) = send("/refuse", &[], upload(vec![MEBIBYTE; 8])).await;
-        assert_eq!(outcome, refused(false, 8));
+        let (outcome, _) = send("/refuse", &[], upload(vec![MEBIBYTE; 24])).await;
+        assert_eq!(outcome, refused(false, 24));
         let (outcome, _) = send("/parse", &[], upload(vec!["1".into(), "2".into()])).await;
         assert_eq!(outcome.status, StatusCode::CREATED);
         assert!(!outcome.ends_connection);
@@ -258,7 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_too_long_to_discard_ends_the_connection() {
-        let announced = upload(vec![MEBIBYTE; 9]);
+        let announced = upload(vec![MEBIBYTE; 25]);
         let (outcome, _) = send("/refuse", &[], announced).await;
         assert_eq!(outcome, refused(true, 0));
         let chunked = Upload {
@@ -266,7 +267,7 @@ mod tests {
             ..upload(vec![MEBIBYTE; 100])
         };
         let (outcome, _) = send("/refuse", &[], chunked).await;
-        assert_eq!(outcome, refused(true, 9));
+        assert_eq!(outcome, refused(true, 25));
     }
 
     #[tokio::test]

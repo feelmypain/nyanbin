@@ -94,7 +94,6 @@
 "tokio-native-tls","0.3.1","MIT","cargo","https://crates.io/crates/tokio-native-tls/0.3.1"
 "tokio-util","0.7.19","MIT","cargo","https://crates.io/crates/tokio-util/0.7.19"
 "tower","0.5.3","MIT","cargo","https://crates.io/crates/tower/0.5.3"
-"tower-http","0.6.11","MIT","cargo","https://crates.io/crates/tower-http/0.6.11"
 "tower-layer","0.3.3","MIT","cargo","https://crates.io/crates/tower-layer/0.3.3"
 "tower-service","0.3.3","MIT","cargo","https://crates.io/crates/tower-service/0.3.3"
 "tracing","0.1.44","MIT","cargo","https://crates.io/crates/tracing/0.1.44"

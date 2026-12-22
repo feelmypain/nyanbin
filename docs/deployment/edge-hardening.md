@@ -1,6 +1,6 @@
 # Edge and origin hardening
 
-Copy-paste reference configuration for running a public Nyanbin instance behind Cloudflare (or a comparable CDN/WAF) with an origin nginx. Everything here is placeholder-based: replace `example.com`, `203.0.113.10`, and certificate paths with your own values. The rationale for each control is in the README's *Production hardening* section.
+A reference configuration for a public Nyanbin instance: Cloudflare (or a comparable CDN with a web application firewall) at the edge, nginx on the origin server, the app and Valkey behind it. Replace `example.com`, `203.0.113.10`, and the certificate paths with your own values. For one server without a CDN, [`examples/nginx`](../../examples/nginx/docker-compose.yaml) is enough.
 
 ## Origin nginx
 
@@ -41,8 +41,9 @@ server {
     ssl_prefer_server_ciphers off;
 
     # --- Authenticated Origin Pulls ---
-    # Only TLS clients presenting the Cloudflare origin-pull client
-    # certificate may connect; direct-to-origin requests fail the handshake.
+    # Only a client with the Cloudflare origin-pull certificate gets an answer
+    # from the app. nginx answers everyone else with "400 No required SSL
+    # certificate was sent".
     ssl_client_certificate /etc/nginx/cloudflare-origin-pull-ca.pem;
     ssl_verify_client on;
 
@@ -70,60 +71,50 @@ server {
         return 429 '{"code":"rate_limited","message":"Too many requests; try again later"}';
     }
 
+    # --- What the app learns about the client ---
+    # Applies to every location below. $remote_addr is the restored client
+    # address, and X-Forwarded-For is the only header of its kind the app reads.
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+
     # --- Unthrottled health and metadata ---
     # Exact matching keeps every note and short-link operation under the
     # abuse-sensitive locations below.
     location ~ ^/api/(?:live|ready|status|openapi\.json)$ {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
     }
 
     # --- Stricter zone for short-code resolution ---
     location /api/short/ {
         limit_req zone=nyanbin_short burst=10 nodelay;
-
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
     }
 
     # --- General note API and unknown API routes ---
     location /api/ {
         limit_req zone=nyanbin_api burst=60 nodelay;
-
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
     }
 
     # --- Static frontend and note pages ---
     location / {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
     }
 }
 ```
 
 Notes:
 
-- `$remote_addr` is already the restored client address thanks to `real_ip_header CF-Connecting-IP`, so forwarding it as `X-Real-IP`/`X-Forwarded-For` gives the app the true client. Set `NYANBIN_TRUSTED_PROXY_CIDRS` to **only** this nginx (its loopback or container-network address) so the app accepts those headers from nowhere else.
+- Set `NYANBIN_TRUSTED_PROXY_CIDRS` to the address from which this nginx reaches the app, and to nothing else. If nginx runs on the host and the app in Compose, that is the gateway of the container network, not `127.0.0.1`. The README shows [how to find it](../../README.md#trusted-proxies).
 - A request that nginx throttles gets `429` with `Content-Type: application/json`, `Retry-After: 1`, and the body `{"code":"rate_limited","message":"…"}`, the same shape as the app's own rate-limit answer. If the instance allows cross-origin browsers (`NYANBIN_CORS_ORIGINS`), add the matching `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: Retry-After` to `@rate_limited` as well; without them those browsers see a network error instead of the 429.
 - Do not add response caching, request coalescing, or retry-on-error for `/api/` — reveal consumes a read and must reach the app exactly as sent.
-- Truncate note paths in access logs so a log leak cannot enumerate note IDs, e.g. with a mapped log variable that cuts `/api/notes/<id>…` down to `/api/notes/…`.
+- The app closes a connection that is idle for 30 seconds. If nginx keeps connections to the app open, which it does by default for an `upstream` block since version 1.29.7, set `keepalive_timeout 25s;` in that block. Otherwise a request can meet a connection that the app is just closing.
+- nginx receives an upload completely before it passes it on, as some CDNs do, and the app's reservation has to last that long. If you allow large notes, raise `NYANBIN_RESERVATION_TTL_SECONDS` for visitors with a slow line.
+- Keep note IDs and short codes out of the access log, so that a leaked log cannot be matched with notes. They are in the paths `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Write a shortened path with a mapped log variable, or turn the log off with `access_log off;`.
 
 ## Post-quantum TLS
 
-Note contents never depend on public-key cryptography (see *Cryptography and wire format* in the README), but share URLs and passwords cross TLS. A future quantum computer could break a classical key exchange (X25519, P-256) recorded today. That would expose any link or password sent in the session, and with it any note that still exists by then. The hybrid group X25519MLKEM768 closes that gap, and current browsers already offer it.
+Note contents never depend on public-key cryptography (see [Cryptography and wire format](../../README.md#cryptography-and-wire-format)), but share URLs and passwords cross TLS. A future quantum computer could break a classical key exchange (X25519, P-256) recorded today. That would expose any link or password sent in the session, and with it any note that still exists by then. The hybrid group X25519MLKEM768 closes that gap, and current browsers already offer it.
 
 - **Edge.** Cloudflare negotiates X25519MLKEM768 with browsers that offer it, and can use it toward an origin that supports it.
 - **Origin.** nginx gets the group from OpenSSL 3.5 or later, whose default group list already prefers it. The simplest configuration therefore sets no `ssl_ecdh_curve` at all. If you list groups, put the hybrid one first:
@@ -145,7 +136,7 @@ Note contents never depend on public-key cryptography (see *Cryptography and wir
 
 ## Firewall
 
-Accept 443 only from the published Cloudflare IP ranges and drop everything else, so the origin cannot even be handshaken by scanners:
+Accept 443 only from the published Cloudflare IP ranges and drop everything else, so that scanners do not reach the origin at all:
 
 ```sh
 # nftables sketch — populate the set from Cloudflare's published ranges.
@@ -154,7 +145,7 @@ nft add rule inet filter input tcp dport 443 ip saddr @cf_ranges accept
 nft add rule inet filter input tcp dport 443 drop
 ```
 
-Keep the origin IP (e.g. `203.0.113.10`) out of DNS, certificates with revealing SANs, and anything else public. If it leaks, rotate it.
+Keep the origin IP (e.g. `203.0.113.10`) out of DNS, certificates with revealing SANs, status pages, the banners of outgoing connections, and anything else public. If it leaks, rotate it.
 
 ## Cloudflare dashboard checklist
 
@@ -169,4 +160,16 @@ Keep the origin IP (e.g. `203.0.113.10`) out of DNS, certificates with revealing
 
 ## Verification
 
-After any edge or origin change, run the operator verification checklist in the README's *Production hardening* section — in particular: direct-to-origin requests must fail the TLS handshake, edge-routed requests must succeed, and a burn-after-reading note must not survive a second reveal through the edge.
+After any edge or origin change:
+
+1. **The origin refuses direct requests.** Send the public hostname to the origin IP, past the edge:
+
+   ```sh
+   curl https://example.com/api/status --resolve example.com:443:203.0.113.10
+   ```
+
+   With the firewall rule above, the connection times out. Without it, from an address the firewall lets through, nginx answers `400 No required SSL certificate was sent`. Status JSON means that the origin is open.
+2. **Requests through the edge work.** The same command without `--resolve` returns status JSON.
+3. **Nothing under `/api/` is cached.** Reveal a burn-after-reading note twice through the edge. The second answer must be `404 note_not_found`.
+
+The README has the [checks for every deployment](../../README.md#check-the-result).

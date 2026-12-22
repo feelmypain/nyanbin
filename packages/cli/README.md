@@ -30,7 +30,7 @@ printf '%s' 'correct horse' | nyanbin create text 'secret' --password-stdin
 nyanbin create text 'secret' --password 'correct horse'
 ```
 
-Durations are positive seconds, or use `s`, `m`, `h`, or `d`. The server normalizes the requested lifetime during reservation. Its returned absolute lifecycle is authenticated by the encrypted envelope. `--max-reads` takes a number, or `0` or `unlimited` for a note that ends only when it expires; without it, the server's default applies.
+Durations are positive seconds, or use `s`, `m`, `h`, or `d`. A lifetime above the server's limit is refused, not shortened. The expiry time that the server returns is authenticated by the encrypted envelope. `--max-reads` takes a number, or `0` or `unlimited` for a note that ends only when it expires; without it, the server's default applies.
 
 Quote a text that contains spaces: no command accepts more arguments than it needs. `create text -` reads the text from standard input, exactly as it arrives. A text that starts with a dash needs `--` before it.
 

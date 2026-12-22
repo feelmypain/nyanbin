@@ -225,7 +225,7 @@ docker compose exec app nyanbin-admin stats
 
 | Command | Effect |
 | --- | --- |
-| `stats` | Shows the storage in use, the switches, the counters of the last five minutes, and the pseudonyms ("buckets") of the clients that were refused most often |
+| `stats` | Shows how much of the storage budget is in use, the switches, the counters of the last five minutes, and the pseudonyms ("buckets") of the busiest clients and of those that were refused most often |
 | `switch <name> on\|off` | Turns one of the switches below on or off |
 | `revoke <note-id> --yes` | Deletes a note without its delete token |
 | `block <bucket> [--ttl <seconds>]` | Refuses all requests of a client for notes: for an hour, or for the given time up to a year |

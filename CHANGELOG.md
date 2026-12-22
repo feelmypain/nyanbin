@@ -12,6 +12,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - **`timeoutMs` of `createAPI` limits the server's silence, not the length of a request.** An upload gets time for its size on top, counted at 64 kbit/s.
 - **The nginx example takes request bodies of 2 MB instead of 11 MB.** That fits the default `NYANBIN_MAX_ENVELOPE_BYTES`. With a higher one, raise `client_max_body_size` to 4/3 of it plus 4 KiB.
 - **Taking over the new Compose file of the nginx example deletes all notes once.** Its Valkey service changed, so Compose recreates it. The main `docker-compose.yaml` leaves Valkey as it is, unless you had set `VALKEY_TMPFS_SIZE`, which is gone: nothing was ever written there.
+- **Restart the server after you replace the files in `NYANBIN_FRONTEND_PATH`.** It now reads the web app once, when it starts. The container image brings its own files, so nothing changes there.
+- **A `*` inside an origin of `NYANBIN_CORS_ORIGINS` stops the start.** `https://*.example.com` used to be accepted and never matched. List every origin, or use `*` alone for all of them.
 
 ### Added
 
@@ -22,6 +24,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Client library: `sealNote` creates a note in one call. If nobody can say whether the server stored it, it throws an `UnconfirmedNoteError` that carries the link and the delete token.
 - Client library: `createAPI` takes a `signal` that ends its requests.
 - Web: unknown addresses have a page of their own, in the visitor's language.
+- Server: `nyanbin-admin stats` shows the storage budget and how much of it is used, whether the stored notes have been measured since the start, and the busiest clients of each operation. Requests refused by the limit for all clients together are counted apart, as `<operation>_limited_global`.
+- Server: a warning at the start says when `NYANBIN_BUCKET_BYTES_PER_HOUR` or `NYANBIN_STORAGE_BUDGET_BYTES` cannot hold one envelope of the largest size, and how large it has to be.
 
 ### Fixed
 
@@ -57,11 +61,29 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: notes with Windows line endings showed `\u{000d}` at the end of every line.
 - CLI: on Linux and macOS, a named pipe passed as an attachment is refused before it is opened. Opening one waits for its writer.
 - Client library: a server that offers a text format the client does not know no longer makes `status()` fail. A request without a server outside a browser says so instead of reporting a failed connection. Invalid arguments of `reserve` are reported as `INVALID_LIFECYCLE`.
+- Server: when Valkey answered too late, a request that had already failed with `503` still took effect. A reveal destroyed a note that its reader never got, and a commit stored a note that its sender believed lost. A command that comes too late now changes nothing.
+- Server: an early `413`, `429` or `503` reaches a client that is still sending its note. The connection used to be closed at once, and browsers reported a network error instead, Firefox in up to 35 of 40 tries.
+- Server: a connection to Valkey that has gone silent is replaced after three commands without an answer. Every request used to get `503` until the server was restarted. The first request after a restart of Valkey no longer fails either.
+- Server: notes can be read and deleted while Valkey is at its `maxmemory`. The rate limiter could not count such a request, and refused it.
+- Server: a slow upload no longer outlives its reservation, which now lasts longer by the time that the announced size takes at 64 kbit/s.
+- Server: a client that stops reading its answer for 30 seconds is cut off. It used to keep the connection and the answer in memory for as long as it liked. A request body that stops arriving gets `invalid_request` and a message that says so, instead of `invalid_json`.
+- Server: one client could lock everyone out of short links until the end of the window. It only had to use up the tighter limits before the enumeration tripwire armed them. They now have counters of their own, and a switch key that holds anything but `1` no longer keeps the tripwire from arming.
+- Server: a client that is refused again and again shows up in `nyanbin-admin stats` even after a crowd has filled that table, and so does one over its hourly quota.
+- Server: waiting for as long as `Retry-After` says is enough; it used to be a little short at times. A shorter `NYANBIN_RATE_LIMIT_WINDOW_SECONDS` also applies to counters that are already running.
+- Server: a JSON array in place of an object gets `invalid_json`. `[60, 1]` used to reserve a note. An ID or a short code that is not text, such as `%FF`, gets `invalid_id` or `invalid_short_code`, and `GET /api/` gets a JSON `404` instead of the web page.
+- Server: a trusted proxy network in IPv4-mapped form, such as `::ffff:10.0.0.0/104`, matches, and `X-Forwarded-For` may name an IPv6 address in brackets without a port.
+- Server: a `NYANBIN_MAX_EXPIRES_IN` below one day no longer stops the start. The default expiry follows it unless that is set as well. A number that is left blank counts as unset.
+- Server: after a return to an older web app, browsers load its page again instead of keeping the newer one, whose script is gone. Files carry an `ETag`, and `Vary: accept-encoding`, so that a shared cache does not hand Brotli to a client that cannot read it.
+- Server: `nyanbin-admin resync` also enters notes whose expiry entry was lost, and drops entries whose note is gone. A first measurement that fails is repeated after five seconds, not an hour later.
+- Server: `nyanbin-admin revoke` ends a reservation as well, so that its note cannot be stored afterwards.
 
 ### Changed
 
 - Notes with a link secret are sealed and opened about 350 times faster, in 0.2 ms instead of 70 ms for a short text. Their secret is random, so running 600,000 PBKDF2 iterations over an empty password beside it added time and no strength. Every such note now has the same salt, whose PBKDF2 output is built in. The key follows the same rule as before: older clients open new notes, and this one opens old notes. Notes with a password keep the full cost.
 - Web: a first visit is usable about 30% sooner. Measured with a 150 ms round trip and 1.6 Mbit/s, the form took 936 ms instead of 1,386 ms, and a note 952 ms instead of 1,355 ms. The app is one script and one style sheet instead of about thirty small files, nothing waits for the theme script, and the status and the language file are asked for at the same time. The script is half as large as before.
+- Server: the web app is served from memory. On the machine used for measuring, a note page went out 155,000 times a second instead of 8,400, half of the time in less than 0.2 ms instead of 3.8 ms, and scripts and the start page about five times as often as before. The server takes about 3 MB more memory for it. The API is as fast as it was.
+- Server: the binary shrinks from 4.8 MB to 2.8 MB.
+- Server: `/api/openapi.json` is no longer compressed, so it takes 46 kB instead of 7 kB. A proxy can still compress it. The document names the instance that it comes from as its server, and describes `maxReads: null` in a commit, which has always been accepted.
 - Web: the build holds each font once, as WOFF2, and shrinks from 4.9 MB to 2.8 MB. No browser that can run the app needs the WOFF copies.
 - Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
 - CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.
@@ -71,9 +93,10 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use. A file name that is not portable is shown with the rule it breaks.
 - CLI: `create` warns about a password with a line break inside, which the web app's password field cannot enter.
 - CLI: the package is 35 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
-- Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`.
+- Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`. The runbook says what helps when the store is nearly full: a lower `NYANBIN_MAX_EXPIRES_IN` does nothing for notes that are already stored.
 - Examples: nginx no longer logs the addresses of visitors beside the notes they opened. HTTPS takes three small edits. The Traefik example requires `NYANBIN_TRUSTED_PROXY_CIDRS`, without which all visitors shared one set of rate limits.
 - CI: the CLI is also tested on Windows and on Node.js 22. A release runs all checks before it publishes anything, compares the tag with both versions, and marks a tag with a hyphen as a pre-release.
+- CI: the types of the end-to-end tests are checked.
 - Development: `pnpm run dev` waits for Valkey before it starts the packages, `pnpm run test:local` also runs the specs that need no page, and `pnpm run openapi:lint` checks the API document. `version.mjs` works on Windows checkouts. The lockfile names 128 npm packages instead of 430.
 - The license inventory lists Svelte and SvelteKit, whose code is part of the web app, and is the same on every system.
 
@@ -81,6 +104,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 - Client library: `parseNoteLink` and its type `NyanbinLink`. `parseNoteReference` reads the same links, and short links too.
 - `VALKEY_TMPFS_SIZE`, `examples/scratch`, and the scripts `ci` and `openapi:generate`.
+- `docs/api/openapi.yaml` and `scripts/openapi-json.mjs`. `packages/backend/openapi.json`, which every instance serves, is the only copy of the API document.
 
 ## [1.7.2] - 2026-12-04
 

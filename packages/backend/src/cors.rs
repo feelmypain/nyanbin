@@ -1,5 +1,4 @@
 use axum::{
-    body::Body,
     extract::{Request, State},
     http::{
         HeaderValue, Method, StatusCode,
@@ -16,63 +15,47 @@ use std::sync::Arc;
 
 use crate::{AppState, config::CorsPolicy};
 
-const ALLOW_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
-const ALLOW_HEADERS: &str = "content-type";
-const EXPOSE_HEADERS: &str = "retry-after";
-// Ten minutes: long enough to collapse preflights, short enough that
-// tightening the allowlist takes effect quickly.
-const MAX_AGE: &str = "600";
-
 /// Cross-origin access for `/api/*` per `NYANBIN_CORS_ORIGINS`. Credentials
 /// are never allowed; the only request header the API needs is content-type.
-pub async fn cors(
-    State(state): State<Arc<AppState>>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
+pub async fn cors(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let policy = &state.config.cors;
     if *policy == CorsPolicy::Off {
         return next.run(request).await;
     }
     let allowed = allowed_origin(policy, request.headers().get(ORIGIN));
-    if request.method() == Method::OPTIONS {
-        let mut response = StatusCode::NO_CONTENT.into_response();
-        // CORP describes the resource, not the requester: on a CORS-enabled
-        // instance every API response is a cross-origin-fetchable resource.
-        response.headers_mut().insert(
-            "cross-origin-resource-policy",
-            HeaderValue::from_static("cross-origin"),
-        );
-        if let Some(origin) = allowed {
-            let headers = response.headers_mut();
-            headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-            headers.insert(
+    let (mut response, granted) = if request.method() == Method::OPTIONS {
+        let granted: &[_] = &[
+            (
                 ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static(ALLOW_METHODS),
-            );
-            headers.insert(
-                ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static(ALLOW_HEADERS),
-            );
-            headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static(MAX_AGE));
-        }
-        add_vary(&mut response, policy);
-        return response;
-    }
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
+                "GET, POST, PUT, DELETE, OPTIONS",
+            ),
+            (ACCESS_CONTROL_ALLOW_HEADERS, "content-type"),
+            // Ten minutes: long enough to collapse preflights, short enough
+            // that tightening the allowlist takes effect quickly.
+            (ACCESS_CONTROL_MAX_AGE, "600"),
+        ];
+        (StatusCode::NO_CONTENT.into_response(), granted)
+    } else {
+        let granted: &[_] = &[(ACCESS_CONTROL_EXPOSE_HEADERS, "retry-after")];
+        (next.run(request).await, granted)
+    };
+    let headers = response.headers_mut();
+    // CORP describes the resource, not the requester: on a CORS-enabled
+    // instance every API response is a cross-origin-fetchable resource.
+    headers.insert(
         "cross-origin-resource-policy",
         HeaderValue::from_static("cross-origin"),
     );
     if let Some(origin) = allowed {
-        let headers = response.headers_mut();
         headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        headers.insert(
-            ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static(EXPOSE_HEADERS),
-        );
+        for (name, value) in granted {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
     }
-    add_vary(&mut response, policy);
+    // Origin-dependent responses must not be cached across origins.
+    if matches!(policy, CorsPolicy::List(_)) {
+        headers.append(VARY, HeaderValue::from_static("origin"));
+    }
     response
 }
 
@@ -87,15 +70,6 @@ fn allowed_origin(policy: &CorsPolicy, origin: Option<&HeaderValue>) -> Option<H
                 .any(|allowed| allowed == value)
                 .then(|| origin.cloned())?
         }
-    }
-}
-
-fn add_vary(response: &mut Response, policy: &CorsPolicy) {
-    // Origin-dependent responses must not be cached across origins.
-    if matches!(policy, CorsPolicy::List(_)) {
-        response
-            .headers_mut()
-            .append(VARY, HeaderValue::from_static("origin"));
     }
 }
 

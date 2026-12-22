@@ -25,14 +25,9 @@ const HEADERS: &[(&str, &str)] = &[
 
 pub async fn security_headers(mut response: Response) -> Response {
     for (name, value) in HEADERS {
-        let name = HeaderName::from_static(name);
-        // Inner layers (CORS) may have set a deliberate value — e.g. CORP
-        // cross-origin on allowlisted API responses. Defaults never override.
-        if !response.headers().contains_key(&name) {
-            response
-                .headers_mut()
-                .insert(name, HeaderValue::from_static(value));
-        }
+        // CORS may have set one of them on purpose, which these defaults keep.
+        let header = response.headers_mut().entry(HeaderName::from_static(name));
+        header.or_insert(HeaderValue::from_static(value));
     }
     response
 }

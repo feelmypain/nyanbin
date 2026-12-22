@@ -30,49 +30,15 @@ const READ_GLOBAL_MULTIPLIER: u32 = 20;
 
 /// For each operation: the variable for one client's limit, its default, and
 /// the variable for the instance-wide limit.
+#[rustfmt::skip]
 const RATE_LIMITS: [(Operation, &str, u32, &str); Operation::ALL.len()] = [
-    (
-        Operation::Reserve,
-        "NYANBIN_RATE_LIMIT_REQUESTS",
-        30,
-        "NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS",
-    ),
-    (
-        Operation::Commit,
-        "NYANBIN_RATE_LIMIT_REQUESTS",
-        30,
-        "NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS",
-    ),
-    (
-        Operation::Reveal,
-        "NYANBIN_RATE_LIMIT_REVEAL_REQUESTS",
-        60,
-        "NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS",
-    ),
-    (
-        Operation::Info,
-        "NYANBIN_RATE_LIMIT_INFO_REQUESTS",
-        120,
-        "NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS",
-    ),
-    (
-        Operation::Delete,
-        "NYANBIN_RATE_LIMIT_DELETE_REQUESTS",
-        30,
-        "NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS",
-    ),
-    (
-        Operation::ShortCreate,
-        "NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS",
-        10,
-        "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS",
-    ),
-    (
-        Operation::ShortResolve,
-        "NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS",
-        60,
-        "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS",
-    ),
+    (Operation::Reserve, "NYANBIN_RATE_LIMIT_REQUESTS", 30, "NYANBIN_RATE_LIMIT_GLOBAL_RESERVE_REQUESTS"),
+    (Operation::Commit, "NYANBIN_RATE_LIMIT_REQUESTS", 30, "NYANBIN_RATE_LIMIT_GLOBAL_COMMIT_REQUESTS"),
+    (Operation::Reveal, "NYANBIN_RATE_LIMIT_REVEAL_REQUESTS", 60, "NYANBIN_RATE_LIMIT_GLOBAL_REVEAL_REQUESTS"),
+    (Operation::Info, "NYANBIN_RATE_LIMIT_INFO_REQUESTS", 120, "NYANBIN_RATE_LIMIT_GLOBAL_INFO_REQUESTS"),
+    (Operation::Delete, "NYANBIN_RATE_LIMIT_DELETE_REQUESTS", 30, "NYANBIN_RATE_LIMIT_GLOBAL_DELETE_REQUESTS"),
+    (Operation::ShortCreate, "NYANBIN_RATE_LIMIT_SHORT_CREATE_REQUESTS", 10, "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_CREATE_REQUESTS"),
+    (Operation::ShortResolve, "NYANBIN_RATE_LIMIT_SHORT_RESOLVE_REQUESTS", 60, "NYANBIN_RATE_LIMIT_GLOBAL_SHORT_RESOLVE_REQUESTS"),
 ];
 
 #[derive(Debug)]

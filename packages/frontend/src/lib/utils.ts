@@ -4,15 +4,6 @@ import type { Attachment } from 'svelte/attachments'
 /** Browsers offer their encryption only to pages that arrived over HTTPS, or from this computer. */
 export const insecure = !globalThis.crypto?.subtle
 
-export async function copy(value: string): Promise<boolean> {
-	try {
-		await navigator.clipboard.writeText(value)
-		return true
-	} catch {
-		return false
-	}
-}
-
 export const formatBytes = (count: number, locale: string) => prettyBytes(count, { locale })
 
 export const formatExpiry = (expiresAt: number, locale: string) =>

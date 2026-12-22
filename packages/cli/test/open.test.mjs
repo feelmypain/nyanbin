@@ -5,7 +5,7 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { buildNoteUrl, deleteNoteByLink, download, localFileName } from '../dist/index.js'
-import { INFO, REVEAL, deleteToken, file, id, info, note, noteServer, runCli, runNode, secret, temporaryDirectory } from './helpers.mjs'
+import { INFO, INTERRUPTED, REVEAL, deleteToken, file, id, info, moveTemporary, note, noteServer, runCli, runNode, secret, temporaryDirectory } from './helpers.mjs'
 
 const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
 const lines = (text) => text.split(/\r?\n/)
@@ -95,12 +95,12 @@ test('every command loads without require(esm), as on Node.js 22.0 to 22.11', as
   }
 })
 
-// Drives the checkbox prompt through a stand-in terminal. The keys, or the name
-// of a signal, come as JSON; without any, the terminal goes away instead.
+// Drives the checkbox prompt through a stand-in terminal, as a program that uses the library and listens
+// to `listened`. The keys, or the name of a signal, come as JSON; without any, the terminal goes away instead.
 const promptDriver = `
 import { readdirSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
-const [index, directory, keys] = process.argv.slice(1)
+const [index, directory, listened, keys] = process.argv.slice(1)
 const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return this } })
 Object.defineProperty(process, 'stdin', { configurable: true, value: input })
 Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: true })
@@ -108,12 +108,12 @@ const report = process.stdout.write.bind(process.stdout)
 let stdout = ''
 process.stdout.write = (chunk) => { stdout += chunk; return true }
 let asked = false, heard
-process.on('SIGINT', () => { heard = readdirSync(directory) })
+for (const signal of listened.split(' ').filter(Boolean)) process.once(signal, () => { heard = readdirSync(directory) })
 const writeError = process.stderr.write.bind(process.stderr)
 process.stderr.write = (chunk, ...rest) => {
   if (!asked && String(chunk).includes('Which files should be saved?')) {
     asked = true
-    setImmediate(() => !keys ? input.end() : keys.includes('SIG') ? process.emit(JSON.parse(keys)) : input.write(JSON.parse(keys)))
+    setImmediate(() => !keys ? input.end() : keys.includes('SIG') ? process.emit(JSON.parse(keys), JSON.parse(keys)) : input.write(JSON.parse(keys)))
   }
   return writeError(chunk, ...rest)
 }
@@ -126,15 +126,15 @@ saveFiles({ kind: 'text', format: 'plain', text: '', files: [file('one.txt', '1'
 )
 `
 
-function runPrompt(directory, keys, flags = []) {
-  return runNode([...flags, '--input-type=module', '-e', promptDriver, pathToFileURL(resolve('dist/index.js')).href, directory, ...(keys ? [JSON.stringify(keys)] : [])])
+function runPrompt(directory, keys, { flags = [], listened = 'SIGHUP SIGINT SIGTERM' } = {}) {
+  return runNode([...flags, '--input-type=module', '-e', promptDriver, pathToFileURL(resolve('dist/index.js')).href, directory, listened, ...(keys ? [JSON.stringify(keys)] : [])])
 }
 
 test('the file prompt draws only on stderr', async (t) => {
   for (const flags of withoutRequireEsm) {
     const directory = await temporaryDirectory(t)
     // Untick the first file, then confirm.
-    const result = await runPrompt(directory, ' \r', flags)
+    const result = await runPrompt(directory, ' \r', { flags })
     assert.equal(result.code, 0, result.stderr)
     const outcome = JSON.parse(result.stdout)
     assert.equal(outcome.error, undefined, outcome.error)
@@ -152,9 +152,9 @@ test('leaving the file prompt saves every file, and choosing none is no failure'
     ['\u0003', ['one.txt', 'two.txt'], left, ['one.txt', 'two.txt']],
     ['\u0004', ['one.txt', 'two.txt'], left],
     ['', ['one.txt', 'two.txt'], left],
-    ['SIGHUP', ['one.txt', 'two.txt'], left],
+    ['SIGHUP', ['one.txt', 'two.txt'], left, []],
     ['SIGINT', ['one.txt', 'two.txt'], left, []],
-    ['SIGTERM', ['one.txt', 'two.txt'], left],
+    ['SIGTERM', ['one.txt', 'two.txt'], left, []],
     ['a\r', [], /No file was saved\./],
   ]) {
     const directory = await temporaryDirectory(t)
@@ -169,4 +169,18 @@ test('leaving the file prompt saves every file, and choosing none is no failure'
     assert.match(result.stderr, told)
     assert.match(result.stderr, /The note is already revealed\./)
   }
+})
+
+test('a program that listens to no signal ends of one at the file prompt, once every file is saved', async (t) => {
+  for (const [keys, signal] of [['\u0003', 'SIGINT'], ['SIGHUP', 'SIGHUP'], ['SIGINT', 'SIGINT'], ['SIGTERM', 'SIGTERM']]) {
+    const directory = await temporaryDirectory(t)
+    const result = await runPrompt(directory, keys, { listened: '' })
+    assert.deepEqual([result.code, result.stdout], [process.platform === 'win32' ? INTERRUPTED : signal, ''], result.stderr)
+    assert.deepEqual(await readdir(directory), ['one.txt', 'two.txt'])
+  }
+  // It cannot tell any more where the files are that did not fit.
+  moveTemporary(t, await temporaryDirectory(t))
+  const result = await runPrompt(join(await temporaryDirectory(t), 'gone'), '\u0003', { listened: '' })
+  assert.equal(result.code, INTERRUPTED)
+  assert.match(result.stderr, /^could not save one\.txt \(ENOENT.*; it is now .*one\.txt\)/m)
 })

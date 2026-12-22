@@ -137,6 +137,15 @@ export const signalWhileLoading = (name, signal) => preload(`
 /** Makes these streams look like terminals to the CLI, although they are not. */
 export const terminal = (...streams) => preload(streams.map((name) => `process.${name}.isTTY = true`).join(';'))
 
+/** Lets reading from the terminal fail at the question, as it does once a shell took it back. */
+export const failingTerminal = preload(`
+  const { write } = process.stderr
+  process.stderr.write = function (text, ...rest) {
+    if (String(text).includes('Which files')) setImmediate(() => process.stdin.destroy(new Error('read EIO')))
+    return write.call(this, text, ...rest)
+  }
+`)
+
 /** Lets the CLI note in a file `order` what it writes, in that order, and whether `cat.txt` exists by then. */
 export const recording = preload(`
   import fs from 'node:fs'

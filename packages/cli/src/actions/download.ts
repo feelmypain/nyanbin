@@ -17,7 +17,7 @@ import {
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { END_SIGNALS, passOnInterrupt, placeAtTerminal } from '../utils/signals.js'
+import { deferSignals, placeAtTerminal } from '../utils/signals.js'
 import { O_NOFOLLOW, errorMessage, explained, findNote, isFile, writeAll, type Output } from '../utils/utils.js'
 
 export type DownloadOptions = {
@@ -104,27 +104,37 @@ async function createOutputFile(directory: string, name: string, data: Uint8Arra
 
 type Report = (line: string) => void
 
+/** The question hides the cursor. */
+const SHOW_CURSOR = '\u001b[?25h'
+
+/** Does what Ctrl-Z does where it is no mere key, and returns when everybody at the terminal goes on. */
+function suspend(): void {
+  if (process.platform === 'win32' || placeAtTerminal() !== 'front') return
+  process.stdin.setRawMode(false)
+  process.stderr.write(SHOW_CURSOR)
+  process.kill(0, 'SIGTSTP')
+  process.stdin.setRawMode(true)
+}
+
 /** Which files to keep. Whoever leaves the question keeps all of them, because the read is already spent. */
-async function askWhichFiles(files: readonly PrivateFile[], report: Report, onCtrlC: () => void): Promise<readonly PrivateFile[]> {
-  const left = new AbortController()
+async function askWhichFiles(files: readonly PrivateFile[], report: Report, left: AbortController, onCtrlC: () => void): Promise<readonly PrivateFile[]> {
+  const { stdin } = process
   const leave = () => left.abort()
   // Readline takes Ctrl-D and the end of its input as the end of its work: it
   // pauses the input, and the question would then wait forever.
-  process.stdin.once('pause', leave)
-  // Not once(): the question brings a listener of its own, which ends the process if it is the only one left.
-  for (const signal of END_SIGNALS) process.on(signal, leave)
-  const pressed = (_: unknown, key: { ctrl?: boolean; name?: string }) => { if (key.ctrl && key.name === 'c') onCtrlC() }
-  process.stdin.on('keypress', pressed)
-  // Readline sets the terminal back at the end. One that was closed refuses that, and readline turns the
-  // refusal into an error that ends the process.
-  const { setRawMode } = process.stdin
-  process.stdin.setRawMode = (mode) => {
-    try {
-      return setRawMode.call(process.stdin, mode)
-    } catch {
-      return process.stdin
-    }
-  }
+  stdin.once('pause', leave)
+  const emit = stdin.emit as (event: string, ...rest: unknown[]) => boolean
+  stdin.emit = ((event: string, ...rest: [unknown, { ctrl?: boolean; name?: string }?]) => {
+    const pressed = event === 'keypress' && rest[1]?.ctrl ? rest[1].name : undefined
+    if (pressed === 'c') onCtrlC()
+    // Readline would stop this process alone, and a script that waits for it would keep the terminal.
+    if (pressed === 'z') suspend()
+    // Readline would let the process end of an error, such as from a terminal that was closed or that went
+    // back to its shell. While the question is being set up, it could not be left, hence not at once.
+    else if (event === 'error') process.nextTick(leave)
+    else return emit.call(stdin, event, ...rest)
+    return true
+  }) as typeof stdin.emit
   try {
     const { default: checkbox } = await import('@inquirer/checkbox')
     // Called with a signal that has come already, the question would never let go of the terminal.
@@ -146,18 +156,9 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report, onCt
     report('The question was not answered, so all files are saved.')
     return files
   } finally {
-    process.stdin.off('pause', leave)
-    process.stdin.off('keypress', pressed)
-    process.stdin.setRawMode = setRawMode
-    for (const signal of END_SIGNALS) process.off(signal, leave)
+    stdin.off('pause', leave)
+    stdin.emit = emit as typeof stdin.emit
   }
-}
-
-async function chooseFiles(files: readonly PrivateFile[], mayAsk: boolean, report: Report, onCtrlC: () => void): Promise<readonly PrivateFile[]> {
-  // The question reads stdin and is drawn on stderr, so both must be terminals. In the background it would stop this process.
-  if (mayAsk && process.stdin.isTTY && process.stderr.isTTY && placeAtTerminal() !== 'behind') return askWhichFiles(files, report, onCtrlC)
-  report('Nobody was asked which files to save, so all of them are saved, as with --all.')
-  return files
 }
 
 async function saveFile(file: PrivateFile, directory: string, secondDirectory: () => Promise<string>): Promise<{ name: string; path: string }> {
@@ -175,6 +176,22 @@ async function saveFile(file: PrivateFile, directory: string, secondDirectory: (
   }
 }
 
+async function storeFiles(files: readonly PrivateFile[], directory: string, report: Report): Promise<string[]> {
+  if (files.length === 0) report('No file was saved.')
+  let created: Promise<string> | undefined
+  const secondDirectory = () => (created ??= mkdtemp(join(tmpdir(), 'nyanbin-')))
+  // Every file gets its own attempt: one that cannot be written does not stop the others.
+  const results = await Promise.allSettled(files.map((file) => saveFile(file, directory, secondDirectory)))
+  const saved = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+  for (const { name, path } of saved) {
+    const local = basename(path)
+    report(`Saved: ${escapeTerminalLine(local === name ? name : `${name} as ${local}`)}`)
+  }
+  if (failures.length > 0) throw new AggregateError(failures, `could not save ${failures.map(errorMessage).join(', ')}`)
+  return saved.map(({ path }) => path)
+}
+
 /**
  * Saves the files of a revealed note in `directory`, reports each, and returns their paths. Asks
  * which ones unless `all` is set. If a file cannot be saved there, the error says where it is.
@@ -186,24 +203,15 @@ export async function saveFiles(
   { mayAsk = true, report = console.error }: { mayAsk?: boolean; report?: Report } = {}
 ): Promise<string[]> {
   validatePayload(payload)
-  if (payload.files.length === 0) return []
-  let interrupted = false
-  const files = all ? payload.files : await chooseFiles(payload.files, mayAsk, report, () => { interrupted = true })
-  if (files.length === 0) report('No file was saved.')
-
-  let created: Promise<string> | undefined
-  const secondDirectory = () => (created ??= mkdtemp(join(tmpdir(), 'nyanbin-')))
-  // Every file gets its own attempt: one that cannot be written does not stop the others.
-  const results = await Promise.allSettled(files.map((file) => saveFile(file, directory, secondDirectory)))
-  const saved = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
-  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
-  for (const { name, path } of saved) {
-    const local = basename(path)
-    report(`Saved: ${escapeTerminalLine(local === name ? name : `${name} as ${local}`)}`)
+  const { files } = payload
+  if (files.length === 0) return []
+  if (all) return storeFiles(files, directory, report)
+  // The question reads stdin and is drawn on stderr, so both must be terminals. In the background it would stop this process.
+  if (mayAsk && process.stdin.isTTY && process.stdin.readable && process.stderr.isTTY && placeAtTerminal() !== 'behind') {
+    return deferSignals(async (left, pressed) => storeFiles(await askWhichFiles(files, report, left, pressed), directory, report))
   }
-  if (interrupted) passOnInterrupt()
-  if (failures.length > 0) throw new AggregateError(failures, `could not save ${failures.map(errorMessage).join(', ')}`)
-  return saved.map(({ path }) => path)
+  report('Nobody was asked which files to save, so all of them are saved, as with --all.')
+  return storeFiles(files, directory, report)
 }
 
 /**

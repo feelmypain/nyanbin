@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,7 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { buildNoteUrl, buildShortUrl, saveFiles, writeNoteText } from '../dist/index.js'
-import { INTERRUPTED, REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileLoading, signalWhileSaving, slowDisk, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { INTERRUPTED, REVEAL, deleteToken, failingTerminal, file, id, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileLoading, signalWhileSaving, slowDisk, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 // Lets the first attempts to write a file fail halfway, as on a full disk.
 async function fillDisk(t, failures) {
@@ -82,14 +82,14 @@ test('nothing ends open between the reveal and the last file, and Ctrl-C counts 
   }
 })
 
-const needsTerminal = { skip: process.platform !== 'linux' && 'needs a real terminal', timeout: 60_000 }
+const needsTerminal = { skip: (process.platform !== 'linux' || spawnSync('script', ['--version']).error) && 'needs a real terminal', timeout: 60_000 }
 
 // Runs a script with `open` in it at a terminal of its own, does `leave` at the question, and waits for the file.
 async function openAtTerminal(t, script, leave, nodeArgs = []) {
   const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
   const directory = await temporaryDirectory(t)
-  // `script` opens the terminal, and takes it along when it is killed.
-  const screen = spawn('script', ['-qc', script(`'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt`), '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, NODE_OPTIONS: nodeArgs.join(' ') } })
+  // `script` opens the terminal, and takes it along when it is killed. It runs the line in the shell of the user.
+  const screen = spawn('script', ['-qc', script(`'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt`), '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, SHELL: '/bin/sh', NODE_OPTIONS: nodeArgs.join(' ') } })
   const closed = once(screen, 'close')
   let shown = ''
   screen.stdout.on('data', (chunk) => {
@@ -123,6 +123,13 @@ test('others hear of Ctrl-C at the question only when every file is saved', need
   assert.equal(await contents('heard'), 'meow')
 })
 
+// If only the command stopped, the script that waits for it would keep the terminal, and no key would do anything.
+test('Ctrl-Z at the question stops the script as well, and both go on', needsTerminal, async (t) => {
+  const { contents } = await openAtTerminal(t, (open) => `set -m; sh -c "${open}; echo > next"; echo > back; fg`, (screen) => screen.stdin.write('\u001a\r'))
+  assert.equal(await contents('back'), '\n')
+  assert.equal(await contents('next'), '\n')
+})
+
 // The terminal stops whoever wants to read single keys from the background, as behind `timeout` in a script.
 test('open in the background saves every file without a question', needsTerminal, async (t) => {
   const { shown } = await openAtTerminal(t, (open) => `set -m; ${open} & wait`, () => {})
@@ -134,6 +141,7 @@ test('no way out of the question costs a file, and after Ctrl-C the status says 
   for (const [name, code, options] of [
     ['Ctrl-C', INTERRUPTED, { nodeArgs: asked, input: '\u0003' }],
     ['Ctrl-D', 0, { nodeArgs: asked, input: '\u0004' }],
+    ['a terminal that fails', 0, { input: null, nodeArgs: [...asked, ...failingTerminal] }],
     ['a terminal that is gone by then', 0, { nodeArgs: asked, onStart: ({ stderr }) => stderr.destroy() }],
     // Asked after a signal has come, the question would never let go of the terminal.
     ['kill just before it', 0, { input: null, nodeArgs: [...asked, ...signalWhileLoading('@inquirer/checkbox', 'SIGTERM')], onStart: (child) => setTimeout(() => child.kill('SIGKILL'), 10_000).unref() }],

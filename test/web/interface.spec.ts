@@ -18,11 +18,11 @@ test.describe('languages', () => {
       await expect(page.locator('html')).toHaveAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr')
       titles.add(await title.textContent())
       const themes = page.getByRole('contentinfo').getByRole('combobox')
-      const themesWidth = await themes.evaluate((menu) => menu.offsetWidth)
+      const themesWidth = await themes.evaluate((menu: HTMLElement) => menu.offsetWidth)
       for (const width of [320, 600, 700, 900]) {
         await page.setViewportSize({ width, height: 800 })
         expect(await page.evaluate(() => document.documentElement.scrollWidth), `${locale} at ${width} px`).toBeLessThanOrEqual(width)
-        expect(await themes.evaluate((menu) => menu.offsetWidth), `the theme menu in ${locale} at ${width} px`).toBe(themesWidth)
+        expect(await themes.evaluate((menu: HTMLElement) => menu.offsetWidth), `the theme menu in ${locale} at ${width} px`).toBe(themesWidth)
       }
     }
     expect(titles.size).toBe(Object.keys(LANGUAGES).length)
@@ -39,6 +39,18 @@ test.describe('languages', () => {
       })
     })
   }
+
+  test('Japanese and Chinese get the display font for their characters', async ({ page }) => {
+    await page.goto('/')
+    for (const locale of ['ja', 'zh']) {
+      await page.getByRole('banner').getByRole('combobox').selectOption(locale)
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      const characters = (await page.getByRole('heading', { level: 1 }).textContent())?.trim() ?? ''
+      // The browser itself says which faces cover a text. Without any, it would answer with none.
+      const faces = () => page.evaluate((text) => document.fonts.load('700 1rem "M PLUS Rounded 1c"', text).then((loaded) => loaded.length), characters)
+      await expect.poll(faces, { message: locale }).toBeGreaterThan(1)
+    }
+  })
 
   test('one that cannot be loaded changes nothing, and can be chosen again', async ({ page }) => {
     await page.goto('/')

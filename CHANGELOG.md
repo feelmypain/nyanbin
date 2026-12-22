@@ -60,6 +60,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 - Notes with a link secret are sealed and opened about 350 times faster, in 0.2 ms instead of 70 ms for a short text. Their secret is random, so running 600,000 PBKDF2 iterations over an empty password beside it added time and no strength. Every such note now has the same salt, whose PBKDF2 output is built in. The key follows the same rule as before: older clients open new notes, and this one opens old notes. Notes with a password keep the full cost.
 - Web: a first visit is usable about 30% sooner. Measured with a 150 ms round trip and 1.6 Mbit/s, the form took 936 ms instead of 1,386 ms, and a note 952 ms instead of 1,355 ms. The app is one script and one style sheet instead of about thirty small files, nothing waits for the theme script, and the status and the language file are asked for at the same time. The script is half as large as before.
+- Web: the build holds each font once, as WOFF2, and shrinks from 4.9 MB to 2.8 MB. No browser that can run the app needs the WOFF copies.
 - Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
 - CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.
 - CLI: a file that cannot be saved in the current directory goes to a new directory under the system's temporary directory, and its `Saved:` line says where.

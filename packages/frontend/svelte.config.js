@@ -4,6 +4,9 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte'
 export default {
 	preprocess: vitePreprocess(),
 	kit: {
+		// One script and one style sheet. Split up, a page came in thirty small files, and the last
+		// ones were asked for only after the first ones had run: one more round trip.
+		output: { bundleStrategy: 'single' },
 		csp: {
 			mode: 'hash',
 			directives: {

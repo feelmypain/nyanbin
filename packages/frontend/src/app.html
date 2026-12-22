@@ -4,9 +4,9 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="light dark" />
-		<!-- Applies the saved theme before the first paint. Every page needs it, including the SPA fallback, whose head is otherwise empty until the app starts. -->
-		<script src="/theme-init.js"></script>
 		%sveltekit.head%
+		<!-- Applies the saved theme before the first paint, on every page. It stands behind the content security policy, which comes first in the head: a browser asks for no other file until it has read that, so in front of it this script held up everything else for a round trip. -->
+		<script src="/theme-init.js"></script>
 	</head>
 	<body data-sveltekit-preload-data="hover">
 		<div id="svelte">%sveltekit.body%</div>

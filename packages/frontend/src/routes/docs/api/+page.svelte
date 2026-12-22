@@ -1,6 +1,9 @@
 <script lang="ts">
-	import { apiInfo, errorCodes, operations, type SchemaDoc } from '$lib/api-docs'
+	import type { SchemaDoc } from '$lib/server/api-docs'
 	import { brandName } from '$lib/status'
+	import type { PageProps } from './$types'
+	let { data }: PageProps = $props()
+	const { apiInfo, errorCodes, operations } = $derived(data)
 </script>
 
 <svelte:head><title>API reference — {$brandName}</title><meta name="description" content="Human-readable reference for the Nyanbin zero-knowledge note API." /></svelte:head>

@@ -1,9 +1,8 @@
 /**
  * Build-time transformation of the machine-readable OpenAPI document into the
- * static structures rendered by the /docs/api page. The JSON is imported and
- * bundled at build time; nothing here fetches at runtime.
+ * static structures rendered by the /docs/api page. It runs at build time only.
  */
-import specJson from '../../../backend/openapi.json'
+import specJson from '../../../../backend/openapi.json'
 
 type SchemaObject = {
 	$ref?: string

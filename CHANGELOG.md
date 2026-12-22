@@ -10,6 +10,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - **`nyanbin create` can print its two lines and still exit with 1.** It does so when nobody can say whether the server stored the note. A script should check the exit status as well as the output.
 - **The CLI package contains ES modules only.** The command is `dist/cli.js`; `dist/cli.cjs` and the other CommonJS files are gone. `require('nyanbin')` works from Node.js 22.12 on.
 - **`timeoutMs` of `createAPI` limits the server's silence, not the length of a request.** An upload gets time for its size on top, counted at 64 kbit/s.
+- **The nginx example takes request bodies of 2 MB instead of 11 MB.** That fits the default `NYANBIN_MAX_ENVELOPE_BYTES`. With a higher one, raise `client_max_body_size` to 4/3 of it plus 4 KiB.
+- **Taking over the new Compose file of the nginx example deletes all notes once.** Its Valkey service changed, so Compose recreates it. The main `docker-compose.yaml` leaves Valkey as it is, unless you had set `VALKEY_TMPFS_SIZE`, which is gone: nothing was ever written there.
 
 ### Added
 
@@ -69,10 +71,16 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use. A file name that is not portable is shown with the rule it breaks.
 - CLI: `create` warns about a password with a line break inside, which the web app's password field cannot enter.
 - CLI: the package is 35 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
+- Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`.
+- Examples: nginx no longer logs the addresses of visitors beside the notes they opened. HTTPS takes three small edits. The Traefik example requires `NYANBIN_TRUSTED_PROXY_CIDRS`, without which all visitors shared one set of rate limits.
+- CI: the CLI is also tested on Windows and on Node.js 22. A release runs all checks before it publishes anything, compares the tag with both versions, and marks a tag with a hyphen as a pre-release.
+- Development: `pnpm run dev` waits for Valkey before it starts the packages, `pnpm run test:local` also runs the specs that need no page, and `pnpm run openapi:lint` checks the API document. `version.mjs` works on Windows checkouts. The lockfile names 128 npm packages instead of 430.
+- The license inventory lists Svelte and SvelteKit, whose code is part of the web app, and is the same on every system.
 
 ### Removed
 
 - Client library: `parseNoteLink` and its type `NyanbinLink`. `parseNoteReference` reads the same links, and short links too.
+- `VALKEY_TMPFS_SIZE`, `examples/scratch`, and the scripts `ci` and `openapi:generate`.
 
 ## [1.7.2] - 2026-12-04
 

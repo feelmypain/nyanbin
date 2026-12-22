@@ -89,6 +89,6 @@ A failed request throws a `NyanbinError`. Its `uncertain` is true when the reque
 
 `parseEnvelopeHeader` checks a whole envelope as `parseEnvelope` does, with the same errors, but decodes only its 73-byte header; `validateBase64Url` checks canonical base64url and returns the decoded length without decoding.
 
-The encrypted private manifest contains text format, text, filenames, MIME hints, sizes, and attachment bytes. The server receives only the protocol envelope, authenticated lifecycle policy, envelope length, and delete-token verifier.
+The encrypted private manifest contains text format, text, filenames, MIME hints, sizes, and attachment bytes. The server receives the encrypted envelope, the note's expiry and read limit, whether it has a password, and the SHA-256 hash of its delete token. It creates that token when it reserves the note, but does not keep it.
 
 Cryptgeon foundation copyright and MIT attribution are preserved in the repository license notices.

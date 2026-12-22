@@ -78,11 +78,6 @@ pub struct CommitRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CreateResponse {
-    pub id: String,
-}
-
-#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InfoLifecycle {
     pub expires_at: u64,
@@ -111,16 +106,6 @@ pub struct RevealResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteTokenRequest {
     pub delete_token: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ShortResponse {
-    pub code: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ShortResolveResponse {
-    pub id: String,
 }
 
 pub fn is_note_id(text: &str) -> bool {

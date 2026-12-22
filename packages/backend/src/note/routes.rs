@@ -1,20 +1,21 @@
 use axum::{
     Extension, Json,
-    extract::{FromRequest, FromRequestParts, Path, Request, State},
+    extract::{FromRequest, FromRequestParts, Path, Request, State, rejection::PathRejection},
     http::{StatusCode, request::Parts},
 };
 use ring::rand::SystemRandom;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::{
     AppState,
     error::ApiError,
     note::{
-        CommitRequest, CreateResponse, DeleteTokenRequest, InfoResponse, Lifecycle, ReserveRequest,
-        ReserveResponse, RevealResponse, ShortResolveResponse, ShortResponse,
-        generate_delete_token, generate_id, generate_short_code, is_note_id, is_short_code, object,
-        sha256_hex, validate_commit, validate_delete_token, validate_reserve,
+        CommitRequest, DeleteTokenRequest, InfoResponse, Lifecycle, ReserveRequest,
+        ReserveResponse, RevealResponse, generate_delete_token, generate_id, generate_short_code,
+        is_note_id, is_short_code, object, sha256_hex, validate_commit, validate_delete_token,
+        validate_reserve,
     },
     rate_limit::Admission,
 };
@@ -24,42 +25,22 @@ const MAX_ID_ATTEMPTS: usize = 16;
 /// The note a request is about, as its path names it.
 pub struct NoteId(pub String);
 
-/// The short code to resolve, as the path names it.
-pub struct ShortCode(String);
-
 /// The request body: a JSON object with the fields of `T`.
 pub struct JsonObject<T>(T);
-
-/// What stands in the variable part of a path. Nothing does if that is not
-/// text, as `%FF` is not.
-async fn path_text(parts: &mut Parts) -> Option<String> {
-    let path = Path::from_request_parts(parts, &()).await;
-    path.ok().map(|Path(text)| text)
-}
 
 impl<S: Sync> FromRequestParts<S> for NoteId {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        let id = path_text(parts).await.filter(|text| is_note_id(text));
-        id.map(Self).ok_or(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_id",
-            "Note ID must be 32 base62 characters",
-        ))
-    }
-}
-
-impl<S: Sync> FromRequestParts<S> for ShortCode {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        let code = path_text(parts).await.filter(|text| is_short_code(text));
-        code.map(Self).ok_or(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_short_code",
-            "Short code must be 6 digits",
-        ))
+        match Path::<String>::from_request_parts(parts, &()).await {
+            Ok(Path(id)) if is_note_id(&id) => Ok(Self(id)),
+            // An error stands for what is not even text, such as `%FF`.
+            _ => Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_id",
+                "Note ID must be 32 base62 characters",
+            )),
+        }
     }
 }
 
@@ -124,13 +105,13 @@ pub async fn commit(
     Extension(admission): Extension<Admission>,
     NoteId(id): NoteId,
     JsonObject(request): JsonObject<CommitRequest>,
-) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     validate_commit(&id, &request, &state.config)?;
     let store = &state.store;
     store
         .commit(&id, &request, &admission, &state.config)
         .await?;
-    Ok((StatusCode::CREATED, Json(CreateResponse { id })))
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
 pub async fn info(
@@ -172,7 +153,7 @@ pub async fn create_short(
     Extension(Admission { clock, .. }): Extension<Admission>,
     NoteId(id): NoteId,
     JsonObject(request): JsonObject<DeleteTokenRequest>,
-) -> Result<(StatusCode, Json<ShortResponse>), ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let offered_hash = offered_hash(&request)?;
     let random = SystemRandom::new();
     for _ in 0..MAX_ID_ATTEMPTS {
@@ -180,7 +161,7 @@ pub async fn create_short(
         let store = &state.store;
         let created = store.create_short(&id, &offered_hash, &code, clock);
         if let Some((status, code)) = created.await? {
-            return Ok((status, Json(ShortResponse { code })));
+            return Ok((status, Json(json!({ "code": code }))));
         }
     }
     Err(ApiError::new(
@@ -192,10 +173,16 @@ pub async fn create_short(
 
 pub async fn resolve_short(
     State(state): State<Arc<AppState>>,
-    ShortCode(code): ShortCode,
-) -> Result<Json<ShortResolveResponse>, ApiError> {
+    code: Result<Path<String>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let code = code.ok().filter(|Path(code)| is_short_code(code));
+    let Path(code) = code.ok_or(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_short_code",
+        "Short code must be 6 digits",
+    ))?;
     let id = state.store.resolve_short(&code).await?;
-    Ok(Json(ShortResolveResponse { id }))
+    Ok(Json(json!({ "id": id })))
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ import {
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { END_SIGNALS, interruptForeground } from '../utils/signals.js'
+import { END_SIGNALS, passOnInterrupt, placeAtTerminal } from '../utils/signals.js'
 import { O_NOFOLLOW, errorMessage, explained, findNote, isFile, writeAll, type Output } from '../utils/utils.js'
 
 export type DownloadOptions = {
@@ -105,7 +105,7 @@ async function createOutputFile(directory: string, name: string, data: Uint8Arra
 type Report = (line: string) => void
 
 /** Which files to keep. Whoever leaves the question keeps all of them, because the read is already spent. */
-async function askWhichFiles(files: readonly PrivateFile[], report: Report): Promise<readonly PrivateFile[]> {
+async function askWhichFiles(files: readonly PrivateFile[], report: Report, onCtrlC: () => void): Promise<readonly PrivateFile[]> {
   const left = new AbortController()
   const leave = () => left.abort()
   // Readline takes Ctrl-D and the end of its input as the end of its work: it
@@ -113,7 +113,7 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
   process.stdin.once('pause', leave)
   // Not once(): the question brings a listener of its own, which ends the process if it is the only one left.
   for (const signal of END_SIGNALS) process.on(signal, leave)
-  const pressed = (_: unknown, key: { ctrl?: boolean; name?: string }) => { if (key.ctrl && key.name === 'c') interruptForeground() }
+  const pressed = (_: unknown, key: { ctrl?: boolean; name?: string }) => { if (key.ctrl && key.name === 'c') onCtrlC() }
   process.stdin.on('keypress', pressed)
   // Readline sets the terminal back at the end. One that was closed refuses that, and readline turns the
   // refusal into an error that ends the process.
@@ -153,9 +153,9 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
   }
 }
 
-async function chooseFiles(files: readonly PrivateFile[], mayAsk: boolean, report: Report): Promise<readonly PrivateFile[]> {
-  // The question reads stdin and is drawn on stderr, so both must be terminals.
-  if (mayAsk && process.stdin.isTTY && process.stderr.isTTY) return askWhichFiles(files, report)
+async function chooseFiles(files: readonly PrivateFile[], mayAsk: boolean, report: Report, onCtrlC: () => void): Promise<readonly PrivateFile[]> {
+  // The question reads stdin and is drawn on stderr, so both must be terminals. In the background it would stop this process.
+  if (mayAsk && process.stdin.isTTY && process.stderr.isTTY && placeAtTerminal() !== 'behind') return askWhichFiles(files, report, onCtrlC)
   report('Nobody was asked which files to save, so all of them are saved, as with --all.')
   return files
 }
@@ -187,7 +187,8 @@ export async function saveFiles(
 ): Promise<string[]> {
   validatePayload(payload)
   if (payload.files.length === 0) return []
-  const files = all ? payload.files : await chooseFiles(payload.files, mayAsk, report)
+  let interrupted = false
+  const files = all ? payload.files : await chooseFiles(payload.files, mayAsk, report, () => { interrupted = true })
   if (files.length === 0) report('No file was saved.')
 
   let created: Promise<string> | undefined
@@ -200,6 +201,7 @@ export async function saveFiles(
     const local = basename(path)
     report(`Saved: ${escapeTerminalLine(local === name ? name : `${name} as ${local}`)}`)
   }
+  if (interrupted) passOnInterrupt()
   if (failures.length > 0) throw new AggregateError(failures, `could not save ${failures.map(errorMessage).join(', ')}`)
   return saved.map(({ path }) => path)
 }

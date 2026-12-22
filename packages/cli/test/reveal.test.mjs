@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
 import { open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { buildNoteUrl, buildShortUrl, saveFiles } from '../dist/index.js'
-import { INTERRUPTED, REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileLoading, signalWhileSaving, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { buildNoteUrl, buildShortUrl, saveFiles, writeNoteText } from '../dist/index.js'
+import { INTERRUPTED, REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileLoading, signalWhileSaving, slowDisk, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 // Lets the first attempts to write a file fail halfway, as on a full disk.
 async function fillDisk(t, failures) {
@@ -59,7 +58,8 @@ test('Ctrl-C or kill during the reveal says that the read may have been used, an
     let child
     const answer = await noteServer(t, note('nya'))
     const { envelope } = await fetch(`${answer.origin}/api/notes/${id}/reveal`, { method: 'POST' }).then((response) => response.json())
-    const reveal = (response) => sendSignal(child, signal).then(() => response.end(JSON.stringify({ protocol: 1, envelope })))
+    // An answer that comes at the same time as the signal would count.
+    const reveal = (response) => sendSignal(child, signal).then(() => told || response.end(JSON.stringify({ protocol: 1, envelope })))
     const server = await noteServer(t, note('nya'), { [REVEAL]: reveal })
     const result = await runCli(['open', server.link], { ...withSignals, onStart: (started) => { child = started } })
     assert.deepEqual([result.stdout, result.stderr], [text, told], signal)
@@ -67,42 +67,66 @@ test('Ctrl-C or kill during the reveal says that the read may have been used, an
   }
 })
 
-test('nothing ends open between the reveal and the last file', async (t) => {
-  for (const [signal, code] of [['SIGHUP', 0], ['SIGINT', INTERRUPTED], ['SIGTERM', 0]]) {
+test('nothing ends open between the reveal and the last file, and Ctrl-C counts even after kill', async (t) => {
+  for (const [first, second, code] of [['SIGHUP', 'SIGHUP', 0], ['SIGINT', 'SIGINT', INTERRUPTED], ['SIGTERM', 'SIGTERM', 0], ['SIGTERM', 'SIGINT', INTERRUPTED]]) {
     for (const stdout of ['pipe', 'file']) {
       const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
       const directory = await temporaryDirectory(t)
       const output = await open(join(directory, 'output'), 'w')
-      const result = await runCli(['open', server.link, '--all'], { cwd: directory, nodeArgs: signalWhileSaving(signal), stdio: ['pipe', stdout === 'file' ? output.fd : 'pipe', 'pipe'] })
+      const result = await runCli(['open', server.link, '--all'], { cwd: directory, nodeArgs: signalWhileSaving(first, second), stdio: ['pipe', stdout === 'file' ? output.fd : 'pipe', 'pipe'] })
       await output.close()
-      assert.deepEqual([result.code, result.stderr], [code, 'Saved: cat.txt\n'], `${signal}, ${stdout}`)
+      assert.deepEqual([result.code, result.stderr], [code, 'Saved: cat.txt\n'], `${first}, ${second}, ${stdout}`)
       assert.equal(stdout === 'file' ? await readFile(join(directory, 'output'), 'utf8') : result.stdout, 'nya\n')
       assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
     }
   }
 })
 
-test('Ctrl-C at the question and closing the terminal save every file and end the script', { skip: process.platform !== 'linux' && 'needs a real terminal' }, async (t) => {
-  for (const leave of [(screen) => screen.stdin.write('\u0003'), (screen) => screen.kill('SIGKILL')]) {
-    const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
-    const directory = await temporaryDirectory(t)
-    // `script` opens a terminal for the command, and takes it along when it is killed.
-    const line = `'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt; echo > next`
-    const screen = spawn('script', ['-qc', line, '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'] })
-    const closed = once(screen, 'close')
-    let shown = ''
-    screen.stdout.on('data', (chunk) => {
-      const asked = shown.includes('Which files should be saved?')
-      shown += chunk
-      if (!asked && shown.includes('Which files should be saved?')) leave(screen)
-    })
-    await closed
-    const path = join(directory, 'cat.txt')
-    for (let tries = 0; tries < 200 && !(existsSync(path) && (await readFile(path, 'utf8')) === 'meow'); tries += 1) await sleep(50)
-    assert.equal(await readFile(path, 'utf8'), 'meow', shown)
-    assert.equal(await readFile(join(directory, 'note.txt'), 'utf8'), 'nya\n')
-    assert.equal(existsSync(join(directory, 'next')), false)
+const needsTerminal = { skip: process.platform !== 'linux' && 'needs a real terminal', timeout: 60_000 }
+
+// Runs a script with `open` in it at a terminal of its own, does `leave` at the question, and waits for the file.
+async function openAtTerminal(t, script, leave, nodeArgs = []) {
+  const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+  const directory = await temporaryDirectory(t)
+  // `script` opens the terminal, and takes it along when it is killed.
+  const screen = spawn('script', ['-qc', script(`'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt`), '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, NODE_OPTIONS: nodeArgs.join(' ') } })
+  const closed = once(screen, 'close')
+  let shown = ''
+  screen.stdout.on('data', (chunk) => {
+    const asked = shown.includes('Which files should be saved?')
+    shown += chunk
+    if (!asked && shown.includes('Which files should be saved?')) leave(screen)
+  })
+  await closed
+  const contents = (name) => readFile(join(directory, name), 'utf8').catch(() => undefined)
+  for (let tries = 0; tries < 200 && (await contents('cat.txt')) !== 'meow'; tries += 1) await sleep(50)
+  assert.equal(await contents('cat.txt'), 'meow', shown)
+  assert.equal(await contents('note.txt'), 'nya\n')
+  return { contents, shown }
+}
+const pressCtrlC = (screen) => screen.stdin.write('\u0003')
+
+test('Ctrl-C at the question and closing the terminal save every file and end the script', needsTerminal, async (t) => {
+  for (const leave of [pressCtrlC, (screen) => screen.kill('SIGKILL')]) {
+    const { contents } = await openAtTerminal(t, (open) => `${open}; echo > next`, leave)
+    assert.equal(await contents('next'), undefined)
   }
+})
+
+// A program that does not wait for the command could end it, or take the terminal away from it.
+test('others hear of Ctrl-C at the question only when every file is saved', needsTerminal, async (t) => {
+  const program = `
+    process.on("SIGINT", () => require("node:fs").copyFileSync("cat.txt", "heard"))
+    require("node:child_process").spawn(process.argv[1], { shell: true, stdio: "inherit" })
+  `
+  const { contents } = await openAtTerminal(t, (open) => `'${process.execPath}' -e '${program}' "${open}"`, pressCtrlC, slowDisk)
+  assert.equal(await contents('heard'), 'meow')
+})
+
+// The terminal stops whoever wants to read single keys from the background, as behind `timeout` in a script.
+test('open in the background saves every file without a question', needsTerminal, async (t) => {
+  const { shown } = await openAtTerminal(t, (open) => `set -m; ${open} & wait`, () => {})
+  assert.match(shown, /^Nobody was asked/m)
 })
 
 test('no way out of the question costs a file, and after Ctrl-C the status says so', { timeout: 60_000 }, async (t) => {

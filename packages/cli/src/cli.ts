@@ -14,7 +14,7 @@ import { TEXT_FORMATS, escapeTerminalLine, type Lifecycle, type TextFormat } fro
 import { parseDuration, parseFile, parseMaxReads } from './utils/parsers.js'
 import { finishRegardless } from './utils/signals.js'
 import { getStdin, getStdinText } from './utils/stdin.js'
-import { errorMessage, remark, resolveLifecycle, writeAll } from './utils/utils.js'
+import { errorMessage, isFile, remark, resolveLifecycle, writeAll } from './utils/utils.js'
 
 const defaultServer = process.env['NYANBIN_SERVER'] || 'https://nyan.ist'
 const server = new Option('-s, --server <url>', 'Nyanbin server URL').default(defaultServer)
@@ -28,7 +28,7 @@ const openPasswordStdin = new Option('--password-stdin', 'read that password fro
 const format = new Option('-f, --format <format>', 'text format').choices(TEXT_FORMATS).default('plain' as const)
 const attachments = new Option('--file <path>', 'attach a file (repeatable)').argParser(parseFile).default([] as string[])
 const raw = new Option('--raw', 'write decrypted note text verbatim (unsafe on untrusted terminals)').default(false)
-const all = new Option('-a, --all', 'save every file without asking (always the case in a script or a pipe)').default(false)
+const all = new Option('-a, --all', 'save every file without asking (always the case in a pipe or without a terminal)').default(false)
 const deleteToken = new Option('-t, --delete-token <token>', 'creator delete token').makeOptionMandatory()
 const link = new Argument('<url>', 'Nyanbin note link or short link')
 
@@ -71,8 +71,9 @@ type CreateOptions = {
 
 async function createNote(text: string, files: string[], options: CreateOptions): Promise<void> {
   // Once the note is on its way, the server may have stored it, and its link is known only here.
+  // What reads it from a pipe usually ends with the terminal, so only a file is sure to keep it then.
   const interrupt = new AbortController()
-  const onStage = (stage: SealStage) => { if (stage === 'uploading') finishRegardless(interrupt, process.stdout.isTTY) }
+  const onStage = (stage: SealStage) => { if (stage === 'uploading') finishRegardless(interrupt, !isFile(process.stdout)) }
 
   const api = createAPI({ server: options.server, signal: interrupt.signal })
   const password = await readPassword(options)

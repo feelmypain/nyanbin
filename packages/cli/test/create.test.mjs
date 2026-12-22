@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, open, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -28,23 +28,27 @@ test('create prints the link and fails when nobody can say whether the note was 
   assert.match(result.stderr, /^could not reach the Nyanbin server .*\. The note may have been stored all the same$/m)
 })
 
-// A closed terminal ends the upload only if the link was to be shown there, where nobody can read it any more.
+// A closed terminal ends the upload unless the link goes to a file. What shows it, or reads it from a pipe, ends with the terminal.
 test('nothing ends create before the link is out, once the note is on its way', async (t) => {
   const uncertain = 'the request was interrupted. The note may have been stored all the same\n'
-  for (const [signal, streams, code, told] of [
-    ['SIGHUP', [], 0, ''],
-    ['SIGHUP', ['stdout'], 1, uncertain],
-    ['SIGINT', [], INTERRUPTED, uncertain],
-    ['SIGTERM', [], 1, uncertain],
+  for (const [signal, stdout, code, told] of [
+    ['SIGHUP', 'file', 0, ''],
+    ['SIGHUP', 'pipe', 1, uncertain],
+    ['SIGINT', 'pipe', INTERRUPTED, uncertain],
+    ['SIGTERM', 'pipe', 1, uncertain],
   ]) {
     let child
-    const commit = (response) => sendSignal(child, signal).then(() => response.end(JSON.stringify({ id })))
+    // An answer that comes at the same time as the signal would count.
+    const commit = (response) => sendSignal(child, signal).then(() => told || response.end(JSON.stringify({ id })))
     const server = await noteServer(t, { [COMMIT]: commit })
-    const { nodeArgs = [], ...options } = withSignals
-    const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...options, nodeArgs: [...nodeArgs, ...terminal(...streams)], onStart: (started) => { child = started } })
-    assert.equal(result.stderr, told, `${signal} ${streams}`)
-    assert.ok([code, signal].includes(result.code), `${signal} ${streams}: ${result.code}`)
-    assert.equal((await openCreated(server, result)).text, 'nya')
+    const path = join(await temporaryDirectory(t), 'link')
+    const output = await open(path, 'w')
+    const { stdio: [stdin, pipe, ...others] = ['pipe', 'pipe', 'pipe'], ...options } = withSignals
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...options, stdio: [stdin, stdout === 'file' ? output.fd : pipe, ...others], onStart: (started) => { child = started } })
+    await output.close()
+    assert.equal(result.stderr, told, `${signal} ${stdout}`)
+    assert.ok([code, signal].includes(result.code), `${signal} ${stdout}: ${result.code}`)
+    assert.equal((await openCreated(server, stdout === 'file' ? { stdout: await readFile(path, 'utf8') } : result)).text, 'nya')
   }
 })
 

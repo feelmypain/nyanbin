@@ -98,6 +98,7 @@ test('every command loads without require(esm), as on Node.js 22.0 to 22.11', as
 // Drives the checkbox prompt through a stand-in terminal. The keys, or the name
 // of a signal, come as JSON; without any, the terminal goes away instead.
 const promptDriver = `
+import { readdirSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 const [index, directory, keys] = process.argv.slice(1)
 const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return this } })
@@ -106,7 +107,8 @@ Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: true
 const report = process.stdout.write.bind(process.stdout)
 let stdout = ''
 process.stdout.write = (chunk) => { stdout += chunk; return true }
-let asked = false
+let asked = false, heard
+process.on('SIGINT', () => { heard = readdirSync(directory) })
 const writeError = process.stderr.write.bind(process.stderr)
 process.stderr.write = (chunk, ...rest) => {
   if (!asked && String(chunk).includes('Which files should be saved?')) {
@@ -119,7 +121,7 @@ const { encodeBase64Url, saveFiles } = await import(index)
 const file = (name, text) => ({ name, type: 'text/plain', size: text.length, data: encodeBase64Url(Buffer.from(text)) })
 const timer = setTimeout(() => { report(JSON.stringify({ error: 'the prompt never finished' })); process.exit(1) }, 15000)
 saveFiles({ kind: 'text', format: 'plain', text: '', files: [file('one.txt', '1'), file('two.txt', '2')] }, false, directory).then(
-  (saved) => { clearTimeout(timer); report(JSON.stringify({ saved, asked, stdout })) },
+  (saved) => { clearTimeout(timer); report(JSON.stringify({ saved, asked, stdout, heard })) },
   (error) => { clearTimeout(timer); report(JSON.stringify({ error: String((error && error.stack) || error) })) },
 )
 `
@@ -145,12 +147,13 @@ test('the file prompt draws only on stderr', async (t) => {
 
 test('leaving the file prompt saves every file, and choosing none is no failure', async (t) => {
   const left = /The question was not answered, so all files are saved\./
-  for (const [keys, saved, told] of [
-    ['\u0003', ['one.txt', 'two.txt'], left],
+  // A program that uses the library hears of the key only when the files are safe, and may end then.
+  for (const [keys, saved, told, heard] of [
+    ['\u0003', ['one.txt', 'two.txt'], left, ['one.txt', 'two.txt']],
     ['\u0004', ['one.txt', 'two.txt'], left],
     ['', ['one.txt', 'two.txt'], left],
     ['SIGHUP', ['one.txt', 'two.txt'], left],
-    ['SIGINT', ['one.txt', 'two.txt'], left],
+    ['SIGINT', ['one.txt', 'two.txt'], left, []],
     ['SIGTERM', ['one.txt', 'two.txt'], left],
     ['a\r', [], /No file was saved\./],
   ]) {
@@ -161,6 +164,7 @@ test('leaving the file prompt saves every file, and choosing none is no failure'
     assert.equal(outcome.error, undefined, outcome.error)
     assert.equal(outcome.asked, true)
     assert.deepEqual(outcome.saved.map((path) => basename(path)), saved)
+    assert.deepEqual(outcome.heard, heard)
     assert.deepEqual(await readdir(directory), saved)
     assert.match(result.stderr, told)
     assert.match(result.stderr, /The note is already revealed\./)

@@ -104,21 +104,24 @@ export async function sendSignal(child, signal) {
   }
 }
 
-/** Lets the same happen while the CLI writes an attachment. */
-export const signalWhileSaving = (signal) => preload(`
+// Lets the CLI run `code` before it writes an attachment.
+const beforeSaving = (code) => preload(`
   import { open } from 'node:fs/promises'
   import { setTimeout as sleep } from 'node:timers/promises'
   const probe = await open(process.execPath)
   await probe.close()
   const { writeFile } = Object.getPrototypeOf(probe)
   Object.getPrototypeOf(probe).writeFile = async function (data) {
-    for (let times = 0; times < 2; times += 1) {
-      ${raise}('${signal}')
-      await sleep(20)
-    }
+    ${code}
     return writeFile.call(this, data)
   }
 `)
+
+/** Lets the CLI take its time over writing an attachment. */
+export const slowDisk = beforeSaving('await sleep(500)')
+
+/** Raises these signals one after the other while the CLI writes an attachment. */
+export const signalWhileSaving = (...signals) => beforeSaving(`for (const signal of ${JSON.stringify(signals)}) { ${raise}(signal); await sleep(20) }`)
 
 /** Lets the same happen while the CLI loads this package. */
 export const signalWhileLoading = (name, signal) => preload(`

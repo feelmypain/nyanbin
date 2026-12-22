@@ -62,7 +62,11 @@ export function decodeText(bytes: Uint8Array): string {
 export const focus: Attachment<HTMLElement> = (element) => {
 	element.tabIndex = -1
 	// After the router, which puts the focus of a new page on its body.
-	const timer = setTimeout(() => element.focus())
+	const timer = setTimeout(() => {
+		element.focus({ preventScroll: true })
+		// At once: while a page still moves, a click can miss what it was meant for.
+		element.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+	})
 	return () => clearTimeout(timer)
 }
 

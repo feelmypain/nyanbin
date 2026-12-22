@@ -10,7 +10,7 @@
 		<div class="heading"><h3 id="attachments-title">{$t('files.selected')}</h3><span>{files.length}</span></div>
 		<ul data-testid="attachment-list">
 			{#each files as file, index (file)}
-				{@const name = safeFilename(file.name, $t('files.unnamed'))}
+				{@const name = safeFilename(file.name)}
 				<li>
 					{#if PICTURES.has(file.type)}<img alt="" {@attach showBlob(file)}/>{:else}<span class="file-art" aria-hidden="true">▤</span>{/if}
 					<span class="meta"><strong><bdi>{name}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type || $t('files.unknown_type')}</bdi></small></span>

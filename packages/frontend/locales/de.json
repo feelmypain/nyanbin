@@ -133,7 +133,6 @@
 		"drop_help": "Wähle Dateien aus, ziehe sie hierher oder füge sie an einer beliebigen Stelle im Eingabebereich aus der Zwischenablage ein.",
 		"selected": "Anhänge",
 		"unknown_type": "unbekannter Typ",
-		"unnamed": "unbenannter Anhang",
 		"remove_named": "{name} entfernen"
 	},
 	"result": {

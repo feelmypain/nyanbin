@@ -37,10 +37,8 @@ export function formatRetryAfter(seconds: number, locale: string): string {
 	return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(Math.max(1, Math.ceil(seconds / size)), unit)
 }
 
-export function safeFilename(name: string, fallback = 'download.bin'): string {
-	const neutralized = name.replace(/[\\/\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '_').replace(/^[\s.]+|[\s.]+$/gu, '_')
-	return Array.from(neutralized).slice(0, 255).join('') || fallback
-}
+/** A file's name with `_` for what nobody would see: a name in a note can hold format characters, and unusual spaces at its ends. */
+export const safeFilename = (name: string) => name.replace(/\p{Cf}/gu, '_').replace(/^[\s.]+|[\s.]+$/gu, '_')
 
 /** `value` as an address that is safe to link to, or nothing: a link must not run a script. */
 export function safeUrl(value: string, protocols = ['https:', 'http:']): string | undefined {

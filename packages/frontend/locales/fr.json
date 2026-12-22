@@ -133,7 +133,6 @@
 		"drop_help": "Choisissez des fichiers, déposez-les ici ou collez-les n’importe où dans l’éditeur.",
 		"selected": "Pièces jointes",
 		"unknown_type": "type inconnu",
-		"unnamed": "pièce jointe sans nom",
 		"remove_named": "Retirer {name}"
 	},
 	"result": {

@@ -133,7 +133,6 @@
 		"drop_help": "Wybierz pliki, przeciągnij je tutaj lub wklej w dowolnym miejscu edytora.",
 		"selected": "Załączniki",
 		"unknown_type": "nieznany typ",
-		"unnamed": "załącznik bez nazwy",
 		"remove_named": "Usuń {name}"
 	},
 	"result": {

@@ -133,7 +133,6 @@
 		"drop_help": "ファイルを選ぶか、ここへドラッグしてください。入力欄のどこに貼り付けても追加できます。",
 		"selected": "添付ファイル",
 		"unknown_type": "種類不明",
-		"unnamed": "名前のない添付ファイル",
 		"remove_named": "{name}を削除"
 	},
 	"result": {

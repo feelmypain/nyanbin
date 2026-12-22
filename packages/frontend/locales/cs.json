@@ -133,7 +133,6 @@
 		"drop_help": "Vyberte soubory, přetáhněte je sem nebo je vložte kamkoli do editoru.",
 		"selected": "Přílohy",
 		"unknown_type": "neznámý typ",
-		"unnamed": "příloha bez názvu",
 		"remove_named": "Odebrat {name}"
 	},
 	"result": {

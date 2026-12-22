@@ -133,7 +133,6 @@
 		"drop_help": "Elige archivos, arrástralos aquí o pégalos en cualquier parte del editor.",
 		"selected": "Archivos adjuntos",
 		"unknown_type": "tipo desconocido",
-		"unnamed": "archivo adjunto sin nombre",
 		"remove_named": "Eliminar {name}"
 	},
 	"result": {

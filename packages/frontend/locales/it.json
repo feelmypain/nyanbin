@@ -133,7 +133,6 @@
 		"drop_help": "Scegli i file, trascinali qui oppure incollali in qualsiasi punto dell'editor.",
 		"selected": "Allegati",
 		"unknown_type": "tipo sconosciuto",
-		"unnamed": "allegato senza nome",
 		"remove_named": "Rimuovi {name}"
 	},
 	"result": {

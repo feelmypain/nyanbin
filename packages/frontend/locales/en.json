@@ -133,7 +133,6 @@
 		"drop_help": "Choose files, drag them here, or paste files anywhere in the composer.",
 		"selected": "Attachments",
 		"unknown_type": "unknown type",
-		"unnamed": "unnamed attachment",
 		"remove_named": "Remove {name}"
 	},
 	"result": {

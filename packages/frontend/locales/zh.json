@@ -133,7 +133,6 @@
 		"drop_help": "选择文件、将文件拖到这里，或在编辑区任意位置粘贴文件。",
 		"selected": "附件",
 		"unknown_type": "未知类型",
-		"unnamed": "未命名附件",
 		"remove_named": "移除 {name}"
 	},
 	"result": {

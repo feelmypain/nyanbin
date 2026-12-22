@@ -51,7 +51,7 @@
 				{#each payload.files as file, index}
 					{@const open = previewed === index}
 					<li>
-						<span class="meta"><strong><bdi>{safeFilename(file.name, $t('files.unnamed'))}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type || $t('files.unknown_type')}</bdi></small></span>
+						<span class="meta"><strong><bdi>{safeFilename(file.name)}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type}</bdi></small></span>
 						<span class="actions">
 							{#if canPreview(file)}<button type="button" onclick={() => (previewed = open ? undefined : index)} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</button>{/if}
 							<button data-testid={`download-file-${index}`} type="button" onclick={() => download(file)}>{$t('show.download')}</button>

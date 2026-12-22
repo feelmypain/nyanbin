@@ -2,7 +2,6 @@ import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 
-import mime from 'mime'
 import prettyBytes from 'pretty-bytes'
 import type { APIClient } from '../shared/api.js'
 import { freeFilename, sealNote, sealedBytes, sealedFileBytes, sealedTextBytes, type SealOptions, type SealedNote } from '../shared/note.js'
@@ -29,6 +28,9 @@ const INPUT_FLAGS = constants.O_RDONLY | (O_NOFOLLOW ?? 0) | (constants.O_NONBLO
 type Attachment = Omit<PrivateFile, 'data'> & { path: string; entry: BigIntStats }
 
 async function findAttachments(paths: readonly string[]): Promise<Attachment[]> {
+  if (paths.length === 0) return []
+  // Loaded only here, because its table of types would slow down every start.
+  const { default: mime } = await import('mime')
   const attachments: Attachment[] = []
   const names = new Set<string>()
   for (const path of paths) {

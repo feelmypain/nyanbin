@@ -24,6 +24,19 @@ test('code fences lose no text', () => {
   expect(parseBlocks('```\ncode\n``` trailing\nmore\n```')).toEqual([{ kind: 'code', lines: ['code', '``` trailing', 'more'] }])
 })
 
+test('a longer fence holds a shorter one', () => {
+  expect(parseBlocks('````md\n```js\nx\n```\n`````\nafter')).toEqual([
+    { kind: 'code', lines: ['```js', 'x', '```'] },
+    { kind: 'paragraph', lines: ['after'] },
+  ])
+  expect(parseBlocks('```\na\n````  \nb')).toEqual([
+    { kind: 'code', lines: ['a'] },
+    { kind: 'paragraph', lines: ['b'] },
+  ])
+  expect(parseBlocks('````like this````')).toEqual([{ kind: 'paragraph', lines: ['````like this````'] }])
+  expect(parseBlocks('``\ntwo')).toEqual([{ kind: 'paragraph', lines: ['``', 'two'] }])
+})
+
 test('inline marks and links', () => {
   expect(parseInline('a **b** *c* `d` [e](https://example.com/f_(g)) h')).toEqual([
     { kind: 'text', text: 'a ' },

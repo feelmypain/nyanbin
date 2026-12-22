@@ -201,30 +201,39 @@ test('a note over the limit is refused before a file is read or an id reserved',
   assert.deepEqual(server.seen.map(({ route }) => route), ['GET /api/status'])
 })
 
-test('no error repeats a note text or a link that is in the wrong place', async () => {
+test('no error repeats what stands in the wrong place', async (t) => {
   const dash = /needs -- before it/
   const command = /comes first/
   const key = '-----BEGIN PRIVATE KEY-----\nhunter2\n'
-  for (const [advice, ...args] of [
+  const link = 'https://nyan.example/note/0123456789abcdefghijklmnopqrstuv#hunter2'
+  const { origin } = await noteServer(t)
+  await Promise.all([
     ...[key, '- hunter2\n- hunter3', '-release hunter2', '-rhunter2', '-pin hunter2', "--it's hunter2'\nhunter3"].map((text) => [dash, 'create', 'text', text]),
     ...[[], ['create'], ['send'], ['create', 'file'], ['open']].map((before) => [dash, ...before, key]),
-    [dash, 'create', 'text', 'nya', `--format=${key}`],
+    [dash, 'create', 'file', '-hunter2.txt'],
+    ...['--expires', '--max-reads', '--format'].flatMap((option) => ['hunter2', key].map((value) => [/argument is invalid\. [^]+$/, 'create', 'text', 'nya', `${option}=${value}`])),
+    ...['hunter2', key, link, 'my hunter2'].flatMap((value) => [
+      [/^could not find the file \(E[A-Z]+\)\n$/, 'create', 'file', '--server', origin, '--', value],
+      [/^could not find file 2 of 2 \(E[A-Z]+\)\n$/, 'create', 'text', 'nya', '--server', origin, '--file', 'package.json', '--file', value],
+    ]),
     [command, 'hunter2'],
     [command, 'create', 'hunter2 and more'],
-    [command, 'https://nyan.example/note/0123456789abcdefghijklmnopqrstuv#hunter2'],
-  ]) {
+    [command, link],
+  ].map(async ([advice, ...args]) => {
     const result = await runCli(args)
     assert.equal(result.code, 1, args.join(' '))
     assert.match(result.stderr, advice, args.join(' '))
     assert.doesNotMatch(result.stderr, /hunter/, args.join(' '))
-  }
+  }))
 })
 
-test('an ordinary mistake on the command line is named', async () => {
+test('an ordinary mistake on the command line is named, without advice for another one', async () => {
   for (const [told, ...args] of [
-    [/^error: option .* argument '1y' is invalid\..*\n$/, 'create', 'text', 'nya', '--expires', '1y'],
-    [/^error: option .* argument '-1' is invalid\..*\n$/, 'create', 'text', 'nya', '--expires', '-1'],
+    [/^error: option '-e, --expires <duration>' argument is invalid\. must be .*\n$/, 'create', 'text', 'nya', '--expires', '1y'],
+    [/^error: option '-e, --expires <duration>' argument is invalid\. must be .*\n$/, 'create', 'text', 'nya', '-pneko', '-e', '-1'],
     [/^error: unknown option '--ttl'\n$/, 'create', 'text', 'nya', '--ttl', '1h'],
+    [/^error: unknown option '-x'\n$/, 'create', 'text', 'nya', '-x'],
+    [/^error: missing required argument 'text'\n$/, 'create', 'text', '-p', 'neko'],
     [/^error: unknown option '--expire'\n\(Did you mean --expires\?\)\n$/, 'create', 'text', '--expire', '1h', 'nya'],
     [/^error: unknown command 'opne'\n\(Did you mean open\?\)\n$/, 'opne', 'https://nyan.example/note/x#hunter2'],
   ]) {

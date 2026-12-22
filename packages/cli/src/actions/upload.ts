@@ -33,8 +33,11 @@ async function findAttachments(paths: readonly string[]): Promise<Attachment[]> 
   const { default: mime } = await import('mime')
   const attachments: Attachment[] = []
   const names = new Set<string>()
-  for (const path of paths) {
-    const entry = await lstat(path, { bigint: true })
+  for (const [index, path] of paths.entries()) {
+    const entry = await lstat(path, { bigint: true }).catch(({ code }: NodeJS.ErrnoException) => {
+      // Whatever was typed in its place can be a key or a link with its secret, and errors end up in logs.
+      throw Object.assign(new Error(`could not find ${paths.length === 1 ? 'the file' : `file ${index + 1} of ${paths.length}`} (${code})`), { code })
+    })
     if (entry.isSymbolicLink()) throw Object.assign(new Error(`${path} is a symbolic link`), { code: 'ELOOP' })
     if (!entry.isFile()) throw new Error(`${path} is not a regular file`)
     const ownName = basename(path)

@@ -97,21 +97,21 @@ async function createNote(text: string, files: string[], options: CreateOptions)
 
 /**
  * An argument in the wrong place can be the text of a note, even a private key, or a link with its
- * secret, and errors end up in logs. So an error repeats one only if it looks like what it was taken
- * for. An unknown name with a suggestion behind it does: it resembles an option or a command.
+ * secret, and errors end up in logs. So an error repeats only what looks like the name of an option
+ * or of a command. An unknown one with a suggestion behind it does.
  */
 function discreet(message: string): string {
   if (/^error: unknown command '[^]*'\n$/.test(message)) {
     return "error: unknown command\nThe command comes first: nyanbin create text 'text', or nyanbin open 'link'\n"
   }
-  // Commander takes `-pin 1234` for the option -p and its value, but it can be the text of a note as well.
-  const dashed = process.argv.slice(2).some((argument) => /^-[a-z][^]/i.test(argument))
-  const brief = message.replace(/^(error: (unknown option|option '[^']*' argument)) '([^]*)'(?=\n$| is invalid\.)/, (whole, before: string, kind: string, typed: string) => {
-    const ordinary = kind === 'unknown option' ? /^(?:-[a-z]|--[a-z-]+)$/i : /^\S{1,20}$/
-    return !dashed && ordinary.test(typed) ? whole : before
-  })
-  if (!dashed && brief === message) return message
-  return `${brief}A note text that starts with a dash needs -- before it: nyanbin create text -- '-text'\n`
+  const brief = message
+    .replace(/^(error: option '[^']*' argument) '[^]*'(?= is invalid\.)/, '$1')
+    .replace(/^(error: unknown option) '(?!(?:-[a-z]|--[a-z-]+)'\n$)[^]*'(?=\n$)/i, '$1')
+  // To Commander, `-pin 1234` is the option -p with a value, but it can be the text of a note as well.
+  const [, unknown, misused, missing] = /^error: (?:(unknown option)|option '(-[a-z])|(missing required argument))/i.exec(message) ?? []
+  const taken = (option: string) => process.argv.slice(2).some((argument) => argument.startsWith(option) && /^-[a-z][^]/i.test(argument))
+  const dashed = unknown ? brief !== message : taken(misused ?? (missing ? '-' : ' '))
+  return dashed ? `${brief}What starts with a dash but is no option needs -- before it: nyanbin create text -- '-text'\n` : brief
 }
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }

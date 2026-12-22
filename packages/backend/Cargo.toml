@@ -25,6 +25,7 @@ base64 = "0.22"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server-graceful", "tokio"] }
 ipnet = "2"
+percent-encoding = "2"
 redis = { version = "1", features = ["aio", "connection-manager", "tokio-native-tls-comp"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

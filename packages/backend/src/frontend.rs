@@ -13,15 +13,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use percent_encoding::percent_decode_str;
 use ring::digest::{SHA256, digest};
-use std::{collections::HashMap, fs, io, path::Path};
-use url::Url;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 /// The page that starts the app. Every route the app draws itself, such as
 /// `/note/{id}`, is answered with it.
 const SHELL: &str = "/index.html";
 
-/// Every file by the path a browser requests it with. A request is only ever
+/// Every file by its path, such as `/my logo.png`. A request is only ever
 /// looked up here, so no path can lead outside the directory.
 #[derive(Debug, Default)]
 pub struct Frontend {
@@ -39,15 +43,16 @@ struct File {
 }
 
 impl Frontend {
-    /// Reads every file under `root`. A directory that does not exist holds
-    /// no files: the server then answers the API alone.
-    pub fn load(root: &Path) -> io::Result<Self> {
-        let mut contents = HashMap::new();
+    /// Reads every file under `root`, and says what it had to leave out. A
+    /// directory that does not exist holds no files: the server then answers
+    /// the API alone.
+    pub fn load(root: &Path) -> (Self, Vec<String>) {
+        let mut tree = Tree::default();
         if root.exists() {
-            let base = Url::parse("http://localhost/").map_err(io::Error::other)?;
-            read_tree(root, &base, &mut contents)?;
+            let read = tree.read(root, "", &[]);
+            tree.note_failure(root, read);
         }
-        Ok(Self::from_contents(contents))
+        (Self::from_contents(tree.contents), tree.left_out)
     }
 
     /// The build writes `.br` and `.gz` copies next to each file worth
@@ -98,8 +103,11 @@ impl Frontend {
     /// `/docs/api.html`), then the shell, so that the app's own routes open
     /// instead of giving a 404.
     fn find(&self, path: &str) -> Option<&File> {
-        let path = path.trim_end_matches('/');
-        let exact = self.files.get(path);
+        // One file has many addresses: `/logo.png`, `/%6Cogo.png`, `//logo.png`.
+        let path = percent_decode_str(path).decode_utf8_lossy();
+        let segments = path.split('/').filter(|segment| !segment.is_empty());
+        let path: String = segments.flat_map(|segment| ["/", segment]).collect();
+        let exact = self.files.get(&path);
         // A missing build file is a real 404: the shell would hand HTML to a
         // script, style, or font request.
         if exact.is_some() || path.starts_with("/_app/") {
@@ -118,7 +126,9 @@ impl File {
             (ETAG, self.etag.clone()),
             (VARY, HeaderValue::from_static("accept-encoding")),
         ];
-        if list(request, IF_NONE_MATCH).any(|tag| tag == "*" || self.etag == tag) {
+        // A proxy that compresses a file itself may have dropped the `W/`.
+        let same = |tag: &str| tag == "*" || self.etag == tag || self.etag == format!("W/{tag}");
+        if list(request, IF_NONE_MATCH).any(same) {
             return (StatusCode::NOT_MODIFIED, caching).into_response();
         }
         let (encoding, body) = match (&self.brotli, &self.gzip) {
@@ -132,23 +142,47 @@ impl File {
     }
 }
 
-fn read_tree(directory: &Path, url: &Url, contents: &mut HashMap<String, Bytes>) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let mut url = url.clone();
-        // `my logo.png` is requested as `/my%20logo.png`.
-        if let Ok(mut segments) = url.path_segments_mut() {
-            segments.pop_if_empty().push(&name);
+/// The files of a directory. One that cannot be read, such as a mounted logo
+/// that belongs to another user, is no reason to go without the others.
+#[derive(Default)]
+struct Tree {
+    contents: HashMap<String, Bytes>,
+    left_out: Vec<String>,
+}
+
+impl Tree {
+    /// `parents` are the directories around this one.
+    fn read(&mut self, directory: &Path, url: &str, parents: &[PathBuf]) -> io::Result<()> {
+        let real = directory.canonicalize()?;
+        if parents.contains(&real) {
+            return Err(io::Error::other("it leads back to a folder around it"));
         }
-        // Follows links, which mounted directories are often made of.
-        if path.is_dir() {
-            read_tree(&path, &url, contents)?;
-        } else {
-            contents.insert(url.path().to_owned(), fs::read(&path)?.into());
+        let parents = [parents, &[real]].concat();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let url = format!("{url}/{}", entry.file_name().to_string_lossy());
+            // Follows links, which mounted directories are often made of.
+            let read = fs::metadata(&path).and_then(|found| {
+                if found.is_dir() {
+                    return self.read(&path, &url, &parents);
+                }
+                if !found.is_file() {
+                    return Err(io::Error::other("it is neither a file nor a folder"));
+                }
+                self.contents.insert(url, fs::read(&path)?.into());
+                Ok(())
+            });
+            self.note_failure(&path, read);
+        }
+        Ok(())
+    }
+
+    fn note_failure(&mut self, path: &Path, read: io::Result<()>) {
+        if let Err(error) = read {
+            self.left_out.push(format!("{}: {error}", path.display()));
         }
     }
-    Ok(())
 }
 
 /// The members of a comma-separated header, which may be sent in parts.
@@ -164,9 +198,9 @@ fn list(headers: &HeaderMap, name: HeaderName) -> impl Iterator<Item = &str> {
 /// True when the client takes this encoding. A weight of zero refuses it.
 fn accepts(request: &HeaderMap, encoding: &str) -> bool {
     list(request, ACCEPT_ENCODING).any(|member| {
-        let (name, weight) = member.split_once(';').unwrap_or((member, "q=1"));
-        let weight = weight.trim().strip_prefix("q=").unwrap_or("1");
-        name.trim().eq_ignore_ascii_case(encoding) && weight.parse() != Ok(0.0)
+        let (name, weight) = member.split_once(';').unwrap_or((member, ""));
+        let weight = weight.split_once('=').map_or("1", |(_, weight)| weight);
+        name.trim().eq_ignore_ascii_case(encoding) && weight.trim().parse() != Ok(0.0)
     })
 }
 
@@ -185,10 +219,12 @@ fn cache_control(path: &str) -> &'static str {
 fn content_type(path: &str) -> &'static str {
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
     match extension.to_ascii_lowercase().as_str() {
-        "html" => "text/html; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "txt" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
         "json" | "map" => "application/json",
         "webmanifest" => "application/manifest+json",
         "xml" => "application/xml",
@@ -196,6 +232,8 @@ fn content_type(path: &str) -> &'static str {
         "wasm" => "application/wasm",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -203,6 +241,8 @@ fn content_type(path: &str) -> &'static str {
         "webp" => "image/webp",
         "avif" => "image/avif",
         "ico" => "image/x-icon",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -239,6 +279,7 @@ mod tests {
             ("/index.html", "shell"),
             ("/docs/api.html", "docs"),
             ("/robots.txt", "robots"),
+            ("/größe a+b.png", "logo"),
             ("/_app/immutable/a.js", "script"),
         ]);
         for (path, expected) in [
@@ -252,11 +293,16 @@ mod tests {
             ("/docs/api", "docs"),
             ("/docs/api/", "docs"),
             ("/robots.txt", "robots"),
+            ("/r%6fbots.txt", "robots"),
+            ("//robots.txt", "robots"),
+            ("/gr%c3%b6%C3%9fe%20a+b.png", "logo"),
+            ("/%ff", "shell"),
             ("/_app/immutable/a.js", "script"),
         ] {
             assert_eq!(app.find(path).unwrap().plain, expected, "{path}");
         }
         assert!(app.find("/_app/immutable/old.js").is_none());
+        assert!(app.find("/%5Fapp/immutable/old.js").is_none());
         assert!(frontend(&[]).find("/").is_none());
         assert!(app.has_shell() && !frontend(&[]).has_shell());
     }
@@ -292,6 +338,7 @@ mod tests {
             ("gzip;q=1.0, br;q=0.5", "br"),
             ("br;q=0, gzip", "gzip"),
             ("br; q=0.000, gzip", "gzip"),
+            ("br;Q=0, gzip", "gzip"),
             ("zstd", ""),
             ("", ""),
         ] {
@@ -311,8 +358,9 @@ mod tests {
         let first = get(&app, "/", &[]);
         assert_eq!(first.status(), StatusCode::OK);
         let etag = first.headers().get(ETAG).unwrap().clone();
-        for tags in ["\"other\", {}", "{}", "*"] {
-            let tags = tags.replace("{}", etag.to_str().unwrap());
+        let strong = etag.to_str().unwrap().trim_start_matches("W/");
+        for tags in ["\"other\", W/{}", "W/{}", "{}", "*"] {
+            let tags = tags.replace("{}", strong);
             let headers = HeaderMap::from_iter([(IF_NONE_MATCH, tags.parse().unwrap())]);
             let again = app.respond(&Method::GET, "/note/abc", &headers);
             assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{tags}");
@@ -320,7 +368,7 @@ mod tests {
             assert_eq!(header(&again, CACHE_CONTROL), "no-cache");
         }
         let changed = frontend(&[("/index.html", "new shell")]);
-        let headers = HeaderMap::from_iter([(IF_NONE_MATCH, etag)]);
+        let headers = HeaderMap::from_iter([(IF_NONE_MATCH, etag.clone())]);
         let response = changed.respond(&Method::GET, "/", &headers);
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -333,21 +381,46 @@ mod tests {
         assert_eq!(header(&response, ALLOW), "GET, HEAD");
     }
 
-    #[test]
-    fn a_directory_is_read_with_the_paths_browsers_request() {
-        let root = std::env::temp_dir().join(format!("nyanbin-frontend-{}", std::process::id()));
+    /// A directory with a web app in it, which `spoil` can add to.
+    fn load(name: &str, spoil: impl FnOnce(&Path)) -> (Vec<String>, Vec<String>) {
+        let root = std::env::temp_dir().join(format!("nyanbin-{name}-{}", std::process::id()));
         fs::create_dir_all(root.join("_app/immutable")).unwrap();
         fs::write(root.join("index.html"), "shell").unwrap();
         fs::write(root.join("my logo.png"), "logo").unwrap();
         fs::write(root.join("_app/immutable/a.js"), "script").unwrap();
-        let app = Frontend::load(&root);
+        spoil(&root);
+        let (app, left_out) = Frontend::load(&root);
         fs::remove_dir_all(&root).unwrap();
-        let mut paths: Vec<_> = app.unwrap().files.into_keys().collect();
+        assert!(app.has_shell() && !Frontend::load(&root).0.has_shell());
+        let mut paths: Vec<_> = app.files.into_keys().collect();
         paths.sort();
-        assert_eq!(
-            paths,
-            ["/_app/immutable/a.js", "/index.html", "/my%20logo.png"]
+        (paths, left_out)
+    }
+
+    const PATHS: [&str; 3] = ["/_app/immutable/a.js", "/index.html", "/my logo.png"];
+
+    #[test]
+    fn a_directory_is_read_with_all_that_is_in_it() {
+        let (paths, left_out) = load("frontend", |_| ());
+        assert_eq!(paths, PATHS);
+        assert!(left_out.is_empty(), "{left_out:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_is_left_out_and_named() {
+        use std::os::unix::fs::symlink;
+        let (paths, left_out) = load("unreadable", |root| {
+            symlink("nowhere", root.join("logo.png")).unwrap();
+            symlink("..", root.join("_app/up")).unwrap();
+        });
+        assert_eq!(paths, PATHS);
+        assert_eq!(left_out.len(), 2, "{left_out:?}");
+        assert!(left_out.iter().any(|path| path.contains("logo.png: ")));
+        assert!(
+            left_out
+                .iter()
+                .any(|path| path.contains("up: it leads back"))
         );
-        assert!(!Frontend::load(&root).unwrap().has_shell());
     }
 }

@@ -605,6 +605,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
+ "percent-encoding",
  "redis",
  "ring",
  "serde",

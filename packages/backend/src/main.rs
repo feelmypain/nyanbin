@@ -63,7 +63,7 @@ async fn run() -> Result<(), String> {
         eprintln!("warning: {warning}");
     }
     warn_on_memory_headroom(&config, &store).await;
-    let frontend = load_frontend(&config)?;
+    let frontend = load_frontend(&config);
     let body_limit = config.http_body_limit();
     let listen_addr = config.listen_addr;
     let state = Arc::new(AppState {
@@ -193,14 +193,16 @@ fn is_connection_error(error: &io::Error) -> bool {
     )
 }
 
-fn load_frontend(config: &Config) -> Result<Frontend, String> {
-    let root = config.frontend_path.display();
-    let frontend = Frontend::load(&config.frontend_path)
-        .map_err(|error| format!("could not read the web app in {root}: {error}"))?;
+fn load_frontend(config: &Config) -> Frontend {
+    let (frontend, left_out) = Frontend::load(&config.frontend_path);
+    for file in left_out {
+        eprintln!("warning: left out of the web app: {file}");
+    }
     if !frontend.has_shell() {
+        let root = config.frontend_path.display();
         eprintln!("warning: no index.html in {root}; only the API is served");
     }
-    Ok(frontend)
+    frontend
 }
 
 /// The budget is compared with an estimate of the memory notes take.

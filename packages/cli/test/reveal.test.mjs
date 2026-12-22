@@ -122,6 +122,16 @@ test('no way out of the question costs a file, and after Ctrl-C the status says 
   }
 })
 
+test('a text whose reader was gone before it goes to stderr', async (t) => {
+  const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+  const directory = await temporaryDirectory(t)
+  const result = await runCli(['open', server.link], { cwd: directory, onStart: ({ stdout }) => stdout.destroy() })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /^nya$/m)
+  assert.match(result.stderr, /^could not write the note text to standard output/m)
+  assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
+})
+
 test('a reader that stops early, or ends the command, does not stop the files from being saved', async (t) => {
   for (const [stop, code] of [[({ stdout }) => stdout.destroy(), 0], [(child) => child.kill('SIGKILL'), 'SIGKILL']]) {
     for (const text of ['nya', 'nya\n'.repeat(500_000)]) {
@@ -137,17 +147,18 @@ test('a reader that stops early, or ends the command, does not stop the files fr
 // At each of these lines something can end the command: a question that nobody answers, and in Windows
 // PowerShell any line on a redirected standard error. So the text has to be out before, or come next.
 test('the text is safe before anything is asked, and before anything is told that can end the command', async (t) => {
-  const text = (saved) => ['stdout', 'nya\n', saved]
+  // The first character goes ahead alone, to find out whether anybody reads.
+  const text = (saved) => [['stdout', 'n', saved], ['stdout', 'ya\n', saved]]
   const told = (line) => ['stderr', line, true]
   const unasked = told('Nobody was asked which files to save, so all of them are saved, as with --all.\n')
   const unanswered = told('The question was not answered, so all files are saved.\n')
   const saved = told('Saved: cat.txt\n')
   for (const [name, stdout, terminals, expected] of [
-    ['a terminal', 'pipe', ['stdin', 'stdout', 'stderr'], [text(false), 'question', unanswered, saved]],
-    ['a file, from a terminal', 'file', ['stdin', 'stderr'], [text(false), 'question', unanswered, saved]],
-    ['a pager in a terminal', 'pipe', ['stdin', 'stderr'], [unasked, saved, text(true)]],
-    ['a script that keeps the text', 'file', [], [text(false), unasked, saved]],
-    ['a script that reads the text', 'pipe', [], [text(true), unasked, saved]],
+    ['a terminal', 'pipe', ['stdin', 'stdout', 'stderr'], [...text(false), 'question', unanswered, saved]],
+    ['a file, from a terminal', 'file', ['stdin', 'stderr'], [...text(false), 'question', unanswered, saved]],
+    ['a pager in a terminal', 'pipe', ['stdin', 'stderr'], [unasked, saved, ...text(true)]],
+    ['a script that keeps the text', 'file', [], [...text(false), unasked, saved]],
+    ['a script that reads the text', 'pipe', [], [...text(true), unasked, saved]],
   ]) {
     const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
     const directory = await temporaryDirectory(t)

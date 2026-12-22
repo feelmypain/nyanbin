@@ -205,11 +205,16 @@ export async function saveFiles(
 }
 
 export async function writeNoteText(text: string, raw: boolean, output: Output = process.stdout): Promise<void> {
+  const shown = raw ? text : `${escapeTerminal(text)}\n`
+  // Goes ahead alone, to tell a reader that has seen enough, as with `| head`, from one that was gone already.
+  const [first = ''] = shown
+  let taken = false
   try {
-    await writeAll(output, raw ? text : `${escapeTerminal(text)}\n`)
+    await writeAll(output, first)
+    taken = true
+    await writeAll(output, shown.slice(first.length))
   } catch (error) {
-    // The reader has seen enough, as with `| head`.
-    if ((error as NodeJS.ErrnoException).code === 'EPIPE') return
+    if (taken && (error as NodeJS.ErrnoException).code === 'EPIPE') return
     // Nobody can reveal the text again, so it goes where it can still be read.
     console.error(escapeTerminal(text))
     throw new Error(`could not write the note text to standard output: ${errorMessage(error)}`, { cause: error })

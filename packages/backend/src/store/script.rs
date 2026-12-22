@@ -55,19 +55,30 @@ impl Call {
         command
     }
 
-    /// Sends the source only if Valkey does not know the script. `SCRIPT LOAD`
-    /// is no way to do that: Valkey 9.2 refuses it once its memory is full.
+    /// Sends the source only if Valkey does not know the script.
     pub async fn invoke<T: FromRedisValue>(
         &self,
         connection: &mut ConnectionManager,
     ) -> RedisResult<T> {
         let known = self.command("EVALSHA", &self.script.hash);
-        match known.query_async(connection).await {
-            Err(error) if error.kind() == ErrorKind::Server(ServerErrorKind::NoScript) => {
-                let whole = self.command("EVAL", &self.script.source);
-                whole.query_async(connection).await
-            }
-            answer => answer,
+        let answer = known.query_async(connection).await;
+        if !refused(&answer, ServerErrorKind::NoScript) {
+            return answer;
         }
+        let whole = self.command("EVAL", &self.script.source);
+        let answer = whole.query_async(connection).await;
+        if !refused(&answer, ServerErrorKind::NoPerm) {
+            return answer;
+        }
+        // An ACL can allow this way alone. It is the last one, because Valkey
+        // 9.2 no longer takes it once its memory is full.
+        let mut load = redis::cmd("SCRIPT");
+        load.arg("LOAD").arg(&self.script.source);
+        load.exec_async(connection).await?;
+        known.query_async(connection).await
     }
+}
+
+fn refused<T>(answer: &RedisResult<T>, kind: ServerErrorKind) -> bool {
+    matches!(answer, Err(error) if error.kind() == ErrorKind::Server(kind))
 }

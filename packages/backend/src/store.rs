@@ -546,7 +546,7 @@ impl Store {
     /// Finds out at the start what would otherwise fail every request.
     async fn check(&self) -> Result<(), &'static str> {
         let answer: Result<String, StoreError> = self.query(&redis::cmd("PING")).await;
-        answer.map_err(|_| "could not connect to Valkey")?;
+        answer.map_err(|_| "could not connect to Valkey, or it did not answer in time")?;
         self.ping().await.map_err(|_| {
             "Valkey could not run a Lua script. Some packages keep Lua apart, such as valkey-lua \
              on Alpine Linux, and an ACL can forbid scripts"
@@ -1026,18 +1026,24 @@ mod tests {
         net::TcpListener,
     };
 
-    /// Stands in for a Valkey that knows no script yet, and answers `EVAL` with
-    /// `eval`. Any other way to send a script gets no answer.
-    async fn stand_in(listener: TcpListener, eval: &str) -> std::io::Result<()> {
+    /// Stands in for a Valkey that knows no script yet, and answers `EVAL` and
+    /// `SCRIPT LOAD` as told.
+    async fn stand_in(listener: TcpListener, eval: &str, load: &str) -> std::io::Result<()> {
         let (requests, mut answers) = listener.accept().await?.0.into_split();
         let mut lines = BufReader::new(requests).lines();
+        let mut loaded = false;
         // Each part of a command is a line of its own.
         while let Some(line) = lines.next_line().await? {
             let answer = match line.as_str() {
                 "PING" => "+PONG\r\n",
                 "CLIENT" => "+OK\r\n",
+                "EVALSHA" if loaded => "+PONG\r\n",
                 "EVALSHA" => "-NOSCRIPT No matching script.\r\n",
                 "EVAL" => eval,
+                "LOAD" => {
+                    loaded = load.starts_with('+');
+                    load
+                }
                 _ => continue,
             };
             answers.write_all(answer.as_bytes()).await?;
@@ -1045,10 +1051,10 @@ mod tests {
         Ok(())
     }
 
-    async fn store_that_answers(eval: &'static str) -> Store {
+    async fn store_that_answers(eval: &'static str, load: &'static str) -> Store {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}/", listener.local_addr().unwrap());
-        tokio::spawn(stand_in(listener, eval));
+        tokio::spawn(stand_in(listener, eval, load));
         let timeout = Duration::from_secs(5);
         Store {
             connection: Connection::new(&url, timeout).unwrap(),
@@ -1058,14 +1064,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_script_that_valkey_does_not_know_is_sent_whole() {
-        let store = store_that_answers("+PONG\r\n").await;
-        assert_eq!(store.check().await, Ok(()));
+    async fn a_script_that_valkey_does_not_know_is_sent_in_the_way_that_works() {
+        // A full Valkey 9.2, and a user whose ACL forbids `EVAL`.
+        for (eval, load) in [
+            ("+PONG\r\n", "-OOM command not allowed\r\n"),
+            ("-NOPERM User nya has no permissions\r\n", "+hash\r\n"),
+        ] {
+            let store = store_that_answers(eval, load).await;
+            assert_eq!(store.check().await, Ok(()), "{eval}");
+        }
     }
 
     #[tokio::test]
     async fn a_valkey_that_runs_no_scripts_is_named_at_the_start_and_not_ready() {
-        let store = store_that_answers("-ERR Could not find scripting engine 'lua'\r\n").await;
+        let no_lua = "-ERR Could not find scripting engine 'lua'\r\n";
+        let store = store_that_answers(no_lua, no_lua).await;
         assert!(store.check().await.unwrap_err().contains("Lua"));
         assert_eq!(store.ping().await, Err(StoreError));
     }

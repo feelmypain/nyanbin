@@ -4,6 +4,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-22
+
 ### Upgrade notes
 
 - **The CLI refuses arguments it has no use for.** `nyanbin create text meet at 10` used to send only `meet`, and `nyanbin delete URL1 URL2` deleted only the first note. Both now fail. Put quotes around a text that contains spaces.

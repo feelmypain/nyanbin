@@ -253,7 +253,7 @@ docker compose exec app nyanbin-admin stats
 The package and the command are both called `nyanbin` and need Node.js 22 or newer. Releases are attached to the [releases page](https://github.com/feelmypain/nyanbin/releases); they are not in the npm registry.
 
 ```sh
-NYANBIN_VERSION=1.7.2
+NYANBIN_VERSION=1.8.0
 curl --fail --location --output "nyanbin-${NYANBIN_VERSION}.tgz" \
   "https://github.com/feelmypain/nyanbin/releases/download/v${NYANBIN_VERSION}/nyanbin-${NYANBIN_VERSION}.tgz"
 npm install --global "./nyanbin-${NYANBIN_VERSION}.tgz"

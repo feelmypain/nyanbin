@@ -5,22 +5,10 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./shared": {
-      "types": "./dist/shared/shared.d.ts",
-      "default": "./dist/shared/shared.js"
-    },
-    "./shared/api": {
-      "types": "./dist/shared/api.d.ts",
-      "default": "./dist/shared/api.js"
-    },
-    "./shared/protocol": {
-      "types": "./dist/shared/protocol.d.ts",
-      "default": "./dist/shared/protocol.js"
-    }
+    ".": "./dist/index.js",
+    "./shared": "./dist/shared/shared.js",
+    "./shared/api": "./dist/shared/api.js",
+    "./shared/protocol": "./dist/shared/protocol.js"
   },
   "types": "./dist/index.d.ts",
   "bin": {
@@ -28,8 +16,6 @@
   },
   "files": [
     "dist",
-    "README.md",
-    "LICENSE",
     "THIRD_PARTY_NOTICES",
     "DEPENDENCY_LICENSES.csv"
   ],
@@ -37,7 +23,7 @@
     "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
     "dev": "tsc --watch",
     "test": "pnpm build && node --test test/*.test.mjs",
-    "prepack": "node ../../scripts/package-cli-legal.mjs",
+    "prepack": "node -e \"for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES', 'DEPENDENCY_LICENSES.csv']) fs.copyFileSync('../../' + file, file)\"",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {

@@ -95,7 +95,7 @@ The app reads the header from the right, skips the listed addresses, and takes t
 
 ### Logs
 
-The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. nginx's error log holds both too, by default for every upload over 16 KB; `error_log … crit;` prevents that, as in the examples. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
+The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. nginx's error log holds both too: at the level `error` for every failure, and at `notice`, which the official image uses, also for every upload over 16 KB; `error_log … crit;` prevents that, as in the examples. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
 
 ### Check the result
 
@@ -176,7 +176,7 @@ Every operation on notes has two limits: one for each client, and one for all cl
 | `NYANBIN_BRANDING_NAME` | `Nyanbin` | up to 80 bytes | Name in the header and in page titles |
 | `NYANBIN_BRANDING_DESCRIPTION` | empty | up to 240 bytes | Description on the About page. If it is empty, the web app shows its own in the visitor's language |
 | `NYANBIN_BRANDING_LOGO_URL` | empty | complete URL, up to 2,048 bytes | Logo in the header. Browsers load it only from the instance itself, so mount the file into the app, for example as `/app/frontend/logo.png` |
-| `NYANBIN_BRANDING_IMPRINT_URL` | empty | complete URL, up to 2,048 bytes | Your imprint, linked in the footer |
+| `NYANBIN_BRANDING_IMPRINT_URL` | empty | complete URL, up to 2,048 bytes | Your imprint, linked in the footer. The instance can serve it as well: a folder with an `index.html`, mounted as `/app/frontend/legal`, opens at `/legal/` |
 
 Write URLs in full, such as `https://paste.example/logo.png`, and without a user name or password. With just `/logo.png`, the app does not start. If a logo cannot be loaded, the built-in one appears. A mounted logo has to be readable for user 10001; if it is not, a warning at startup names it. Restart the app after you replace it.
 

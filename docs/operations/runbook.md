@@ -68,4 +68,4 @@ All switches are Valkey-backed and take effect immediately without redeploy or r
 
 Toggle with `nyanbin-admin switch <name> on|off` inside the app container. Reads, reveals, deletes, and existing password links keep working under every switch except a full Valkey outage.
 
-Switches, blocks and limits save storage, not bandwidth: the app reads a refused upload to its end, up to 24 MiB, because its sender would not see the answer otherwise. A refused client that sends less than 64 kbit/s is cut off after half a minute.
+Switches, blocks and limits save storage, not bandwidth: the app reads a refused upload to its end, up to 24 MiB, because its sender would not see the answer otherwise. A refused client that sends less than 64 kbit/s is cut off: within a minute at half that speed or less, and later the closer it gets to it.

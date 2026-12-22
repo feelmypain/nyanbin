@@ -21,8 +21,8 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: `create text -` reads the text from standard input, exactly as it arrives.
 - CLI: `--max-reads 0` and `--max-reads unlimited` create a note that ends only when it expires.
 - CLI: in a terminal, `create` says when the note expires and how often it can be revealed.
-- Client library: `sealNote` creates a note in one call. If nobody can say whether the server stored it, it throws an `UnconfirmedNoteError` that carries the link and the delete token.
-- Client library: `createAPI` takes a `signal` that ends its requests.
+- Client library: `sealNote` creates a note in one call. If nobody can say whether the server stored it, it throws an `UnconfirmedNoteError` that carries the link and the delete token. Its `retry()` finds out.
+- Client library: `createAPI` takes a `signal` that ends its requests. One that had not been sent yet fails with `INTERRUPTED`.
 - Web: unknown addresses have a page of their own, in the visitor's language.
 - Server: `nyanbin-admin stats` shows the storage budget and how much of it is used, whether the stored notes have been measured since the start, and the busiest clients of each operation. Requests refused by the limit for all clients together are counted apart, as `<operation>_limited_global`.
 - Server: a warning at the start says when `NYANBIN_BUCKET_BYTES_PER_HOUR` or `NYANBIN_STORAGE_BUDGET_BYTES` cannot hold one envelope of the largest size, and how large it has to be.
@@ -32,9 +32,9 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Web: a mistyped password or a damaged link no longer costs the note. The encrypted copy stays in the tab, and the password or the link can be entered again.
 - Web: a complete link pasted into a tab that shows the same note without its secret is taken in. It used to be ignored, and revealing then burned the note.
 - Web: a password edited while its reveal was running replaced the one that had been submitted.
-- Web and CLI: when the server's answer to an upload got lost, the note was stored and its link was gone. The client now asks whether the note is there, and sends it once more if it is not. If that stays unknown, it shows the link together with the error. The web app then also keeps the draft, and can ask again.
+- Web and CLI: when the server's answer to an upload got lost, the note was stored and its link was gone. The client now asks whether the note is there, and sends it once more if it is not. If that stays unknown, it shows the link together with the error. The web app then also keeps the draft, and "Check again" settles it in the same way.
 - Web: a page without HTTPS cannot decrypt, and says so before the reveal instead of after it.
-- Web: leaving asks first while a note is being created or revealed, and before "Create another note" drops a link that was never copied. A page that holds the only copy of a note says so, and every link away from it asks. Closing or reloading the tab asks only while one of its attachments has been neither saved nor looked at. A draft survives a look at another page.
+- Web: leaving asks first while a note is being created or revealed, and before "Create another note" drops a link that was never copied. When a note was opened with its last reveal, the page says that it holds the only copy, and every link away from it asks. Closing or reloading the tab, or going back to another site, asks only while one of its attachments has been neither saved nor looked at. A draft survives a look at another page.
 - Web: the skip link moved the address from the note's secret to `#main`.
 - Web: a note counts as gone only when the server says so. Any 404, such as one from a proxy, used to end the page for good.
 - Web: a note without a reveal limit no longer claims that a reveal was used up.
@@ -45,19 +45,21 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Web: a language file that failed to load once can be loaded again. Browsers in Hong Kong and Macau get traditional Chinese.
 - Web: if the server's limits were lowered while the page was open, the form takes the new ones and says so. Expiry labels are exact, and the server's maximum is among the choices.
 - Web: "not configured" on the imprint page needs the server to say so. Error messages go away with their cause and follow the language.
-- Web: Markdown shows a code fence that is written on one line, which it used to hide. A closing fence with text behind it no longer ends the block, and `- - -` and `* * *` are rules instead of list items.
+- Web: Markdown shows a code fence that is written on one line, which it used to hide. A closing fence with text behind it no longer ends the block, a fence of four backticks can hold one of three, and `- - -` and `* * *` are rules instead of list items.
 - Web: every outcome is announced to screen readers and takes the focus. The text formats can be chosen with the arrow keys, and Firefox no longer shows SvelteKit's hidden page announcement.
 - Web: the theme menu and the footer stay inside the window at every width.
 - CLI: `create` lost the link of a stored note when Ctrl-C or `SIGTERM` ended the upload. It now prints the link and the delete token whenever the note may exist.
 - CLI: `create` reported success when standard output could not be written, and the link was gone. It now prints both lines on standard error and exits with 1.
-- CLI: `open URL --all | head` crashed on a long note, and the attachments were lost. They are now saved before the text is written, unless it goes to a terminal.
+- CLI: `open URL --all | head` crashed on a long note, and the attachments were lost. Through a pipe they are now saved before the text is written.
+- CLI: closing the terminal, or `SIGTERM`, at the question which attachments to save lost them all. They are now saved.
+- CLI: in Windows PowerShell 5.1, the `Saved:` lines could cost a script the end of a long text. With `$ErrorActionPreference = 'Stop'` and a redirected standard error, PowerShell ends the script at the first such line and drops what it has not read yet. The lines now wait a quarter of a second. The CLI documentation has a section about this PowerShell.
 - CLI and web: a note that took longer than 120 seconds to arrive was cut off after its read had been used.
 - CLI: `open` spent a read on a link without its secret if any password was passed with it.
 - CLI: when the answer to a reveal gets lost, the error says that the read may have been used.
 - CLI: a piped password that was not valid UTF-8 was silently turned into a different one. It is now refused before anything is sent.
 - CLI: a file that was written only in part stayed under its real name. It is now removed.
 - CLI and web: any 2xx answer counted as a deletion. Only `204` does now.
-- CLI: an error repeated what stood in the wrong place, even if that was the text of a note, a private key, or a link with its secret. It no longer does. For a text that starts with a dash, it says that `--` goes before it.
+- CLI: an error repeated what stood in the wrong place, even if that was the text of a note, a private key, or a link with its secret. It now repeats only what looks like the name of an option or a command. For a text that starts with a dash, it says that `--` goes before it.
 - CLI: notes with Windows line endings showed `\u{000d}` at the end of every line.
 - CLI: on Linux and macOS, a named pipe passed as an attachment is refused before it is opened. Opening one waits for its writer.
 - Client library: a server that offers a text format the client does not know no longer makes `status()` fail. A request without a server outside a browser says so instead of reporting a failed connection. Invalid arguments of `reserve` are reported as `INVALID_LIFECYCLE`.
@@ -80,20 +82,20 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 ### Changed
 
 - Notes with a link secret are sealed and opened about 350 times faster, in 0.2 ms instead of 70 ms for a short text. Their secret is random, so running 600,000 PBKDF2 iterations over an empty password beside it added time and no strength. Every such note now has the same salt, whose PBKDF2 output is built in. The key follows the same rule as before: older clients open new notes, and this one opens old notes. Notes with a password keep the full cost.
-- Web: a first visit is usable about 30% sooner. Measured with a 150 ms round trip and 1.6 Mbit/s, the form took 936 ms instead of 1,386 ms, and a note 952 ms instead of 1,355 ms. The app is one script and one style sheet instead of about thirty small files, nothing waits for the theme script, and the status and the language file are asked for at the same time. The scripts of all pages together are half as large as before; a first visit loads about as much as it did, but in one file.
-- Server: the web app is served from memory. On the machine used for measuring, a note page went out 155,000 times a second instead of 8,400, half of the time in less than 0.2 ms instead of 3.8 ms, and scripts and the start page about five times as often as before. The server takes about 3 MB more memory for it. The API is as fast as it was. A file that you add to the web app is no longer compressed on the fly; put a `.br` or `.gz` copy beside it if that matters.
+- Web: a first visit is usable about 30% sooner. Measured with a 150 ms round trip and 1.6 Mbit/s, the form took 936 ms instead of 1,386 ms, and a note 952 ms instead of 1,355 ms. The app is one script and one style sheet instead of about thirty small files, nothing waits for the theme script, and the status and the language file are asked for at the same time. The scripts of all pages together are 46% smaller; a first visit loads about as much as it did, but in one file.
+- Server: the web app is served from memory. On the machine used for measuring, a note page went out 155,000 times a second instead of 8,400, half of the time in less than 0.2 ms instead of 3.8 ms, and scripts and the start page about five times as often as before. The server takes about 3 MB more memory for it. The API is as fast as it was. A file that you add to the web app is no longer compressed on the fly; put a `.br` or `.gz` copy beside it if that matters. Parts of a file (`Range`) and `If-Modified-Since` are no longer supported.
 - Server: the binary is 2 MB smaller.
 - Server: `/api/openapi.json` is no longer compressed, so it takes 46 kB instead of 7 kB. A proxy can still compress it. The document names the instance that it comes from as its server, and describes `maxReads: null` in a commit, which has always been accepted.
 - Web: the build holds each font once, as WOFF2, and shrinks from 4.9 MB to 2.8 MB. No browser that can run the app needs the WOFF copies.
 - Web: two builds of the same source are the same, byte for byte, so you can compare the files that a server sends with a build of your own. The time of the build used to be in the script, which also made every build a new download.
 - Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
-- Web and CLI: an attachment whose name is not allowed on every system is sent under a similar one, such as `_env` for `.env`, instead of refused.
+- Web and CLI: an attachment whose name Nyanbin does not accept, such as `.env`, is sent under a similar one, `_env`, instead of refused.
 - CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.
-- CLI: a file that cannot be saved in the current directory goes to a new directory under the system's temporary directory, and its `Saved:` line says where.
-- CLI: the question which attachments to save says that the note is already revealed. Leaving it with Ctrl-C or Ctrl-D saves all of them, and choosing none is no error.
+- CLI: a file that cannot be saved in the current directory goes to a new directory under the system's temporary directory. It used to be lost. The error says where it is, and the exit status is still 1.
+- CLI: the question which attachments to save says that the note is already revealed. Leaving it with Ctrl-C or Ctrl-D saves all of them, and choosing none is no error. Through a pipe, as in `nyanbin open URL | less`, all attachments are saved without a question.
 - CLI: a note over the server's size limit is refused before its files are read or anything is uploaded. The error names the size, the limit and the largest part.
 - CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use.
-- CLI: `create` warns about a password with a line break inside, which the web app's password field cannot enter.
+- CLI: in a terminal, `create` warns about a password with a line break inside, which the web app's password field cannot enter.
 - CLI: the package is 35 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
 - Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`. The runbook says what helps when the store is nearly full: a lower `NYANBIN_MAX_EXPIRES_IN` does nothing for notes that are already stored.
 - Examples: nginx no longer logs the addresses of visitors beside the notes they created or opened, neither in its access log nor in its error log. HTTPS takes three small edits. The Traefik example requires `NYANBIN_TRUSTED_PROXY_CIDRS`, without which all visitors shared one set of rate limits.

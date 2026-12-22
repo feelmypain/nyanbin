@@ -8,7 +8,7 @@ use std::{
 
 use nyanbin::{
     config::Config,
-    note::is_note_id,
+    note::{is_lower_hex, is_note_id},
     rate_limit::Operation,
     store::{ByClient, Store, StoreError, Switch},
 };
@@ -26,7 +26,6 @@ const USAGE: &str = "Usage:
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Help,
     Stats,
     Switch { switch: Switch, on: bool },
     Revoke { id: String },
@@ -49,10 +48,12 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let args: Result<Vec<String>, OsString> =
         env::args_os().skip(1).map(OsString::into_string).collect();
-    let command = parse_args(args.map_err(|_| format!("arguments must be text\n{USAGE}"))?)?;
-    if command == Command::Help {
+    let args = args.map_err(|_| format!("arguments must be text\n{USAGE}"))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let [] | ["help" | "--help" | "-h"] = args[..] {
         return print(USAGE);
     }
+    let command = parse_args(&args)?;
 
     let config = Config::from_env()?;
     let store = Store::connect(&config).await?;
@@ -74,7 +75,6 @@ fn print(answer: &str) -> Result<(), String> {
 async fn execute(store: &Store, config: &Config, command: Command) -> Result<String, StoreError> {
     let outcome = |done, yes, no| if done { yes } else { no };
     Ok(match command {
-        Command::Help => USAGE.to_string(),
         Command::Stats => stats(store, config.storage_budget_bytes).await?,
         Command::Switch { switch, on } => {
             store.set_switch(switch, on).await?;
@@ -147,11 +147,8 @@ async fn stats(store: &Store, budget: u64) -> Result<String, StoreError> {
     Ok(lines.join("\n"))
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
-    let args: Vec<String> = args.into_iter().collect();
-    let values: Vec<&str> = args.iter().map(String::as_str).collect();
-    match values.as_slice() {
-        [] | ["help" | "--help" | "-h"] => Ok(Command::Help),
+fn parse_args(args: &[&str]) -> Result<Command, String> {
+    match args {
         ["stats"] => Ok(Command::Stats),
         ["resync"] => Ok(Command::Resync),
         ["switch", name, state] => {
@@ -202,11 +199,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
 }
 
 fn parse_bucket(value: &str) -> Result<String, String> {
-    if value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if is_lower_hex(value, 32) {
         Ok(value.to_string())
     } else {
         Err("bucket must be exactly 32 lowercase hexadecimal characters".to_string())
@@ -217,16 +210,12 @@ fn parse_bucket(value: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_string()).collect()
-    }
-
     #[test]
     fn revoke_requires_explicit_confirmation() {
         let id = "0123456789abcdefghijklmnopqrstuv";
-        assert!(parse_args(args(&["revoke", id])).is_err());
+        assert!(parse_args(&["revoke", id]).is_err());
         assert_eq!(
-            parse_args(args(&["revoke", id, "--yes"])).unwrap(),
+            parse_args(&["revoke", id, "--yes"]).unwrap(),
             Command::Revoke { id: id.to_string() }
         );
     }
@@ -235,20 +224,20 @@ mod tests {
     fn block_accepts_only_pseudonymous_bucket_format() {
         let bucket = "0123456789abcdef0123456789abcdef";
         assert_eq!(
-            parse_args(args(&["block", bucket, "--ttl", "90"])).unwrap(),
+            parse_args(&["block", bucket, "--ttl", "90"]).unwrap(),
             Command::Block {
                 bucket: bucket.to_string(),
                 ttl: Duration::from_secs(90),
             }
         );
-        assert!(parse_args(args(&["block", "127.0.0.1"])).is_err());
-        assert!(parse_args(args(&["block", bucket, "--ttl", "0"])).is_err());
+        assert!(parse_args(&["block", "127.0.0.1"]).is_err());
+        assert!(parse_args(&["block", bucket, "--ttl", "0"]).is_err());
     }
 
     #[test]
     fn switch_names_and_states_are_closed_sets() {
-        assert!(parse_args(args(&["switch", "writes_off", "on"])).is_ok());
-        assert!(parse_args(args(&["switch", "unknown", "on"])).is_err());
-        assert!(parse_args(args(&["switch", "writes_off", "maybe"])).is_err());
+        assert!(parse_args(&["switch", "writes_off", "on"]).is_ok());
+        assert!(parse_args(&["switch", "unknown", "on"]).is_err());
+        assert!(parse_args(&["switch", "writes_off", "maybe"]).is_err());
     }
 }

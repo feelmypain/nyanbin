@@ -154,7 +154,7 @@ pub fn validate_commit(id: &str, request: &CommitRequest, config: &Config) -> Re
     if request.protocol != PROTOCOL_VERSION {
         return Err(ApiError::invalid_request("Unsupported protocol version"));
     }
-    if !is_lower_hex_hash(&request.delete_token_hash) {
+    if !is_lower_hex(&request.delete_token_hash, 64) {
         return Err(ApiError::invalid_request(
             "deleteTokenHash must be a lowercase SHA-256 hex digest",
         ));
@@ -319,11 +319,9 @@ fn random_text(random: &SystemRandom, alphabet: &[u8], length: usize) -> Result<
     Ok(text)
 }
 
-fn is_lower_hex_hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+pub fn is_lower_hex(text: &str, length: usize) -> bool {
+    let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == length && text.bytes().all(is_digit)
 }
 
 #[cfg(test)]

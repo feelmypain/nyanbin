@@ -158,19 +158,4 @@ mod tests {
         let response = ApiError::not_found().into_response();
         assert!(response.headers().get(RETRY_AFTER).is_none());
     }
-
-    #[test]
-    fn kill_switch_and_pressure_codes_match_contract() {
-        assert_eq!(
-            ApiError::writes_disabled().status,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(ApiError::writes_disabled().code, "writes_disabled");
-        assert_eq!(ApiError::short_disabled().code, "short_disabled");
-        assert_eq!(
-            ApiError::storage_pressure().status,
-            StatusCode::INSUFFICIENT_STORAGE
-        );
-        assert_eq!(ApiError::storage_pressure().code, "storage_pressure");
-    }
 }

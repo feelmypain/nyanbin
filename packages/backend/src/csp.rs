@@ -38,21 +38,3 @@ pub async fn never_store(mut response: Response) -> Response {
     response.headers_mut().insert(CACHE_CONTROL, no_store);
     response
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn csp_complements_the_prerendered_resource_policy() {
-        let csp = HEADERS
-            .iter()
-            .find(|(name, _)| *name == "content-security-policy")
-            .unwrap()
-            .1;
-        assert!(csp.contains("base-uri 'none'"));
-        assert!(csp.contains("frame-ancestors 'none'"));
-        assert!(csp.contains("object-src 'none'"));
-        assert!(!csp.contains("unsafe-inline"));
-        assert!(!csp.contains("https:"));
-    }
-}

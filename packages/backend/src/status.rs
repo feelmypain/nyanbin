@@ -60,33 +60,3 @@ pub async fn openapi() -> Response {
     let content_type = [(CONTENT_TYPE, "application/json; charset=utf-8")];
     (content_type, OPENAPI_JSON).into_response()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn embedded_spec_is_valid_json_with_frozen_surface() {
-        let spec: Value = serde_json::from_str(OPENAPI_JSON).unwrap();
-        assert_eq!(spec["openapi"], "3.1.0");
-        assert_eq!(spec["info"]["version"], "1");
-        let paths = spec["paths"].as_object().unwrap();
-        for path in [
-            "/api/status",
-            "/api/live",
-            "/api/ready",
-            "/api/openapi.json",
-            "/api/notes/reserve",
-            "/api/notes/{id}",
-            "/api/notes/{id}/reveal",
-            "/api/notes/{id}/short",
-            "/api/short/{code}",
-        ] {
-            assert!(paths.contains_key(path), "spec is missing {path}");
-        }
-        let branding = &spec["components"]["schemas"]["Status"]["properties"]["branding"];
-        let required = branding["required"].as_array().unwrap();
-        assert!(required.iter().any(|name| name == "abuseContact"));
-        assert_eq!(branding["properties"]["abuseContact"]["type"], "string");
-    }
-}

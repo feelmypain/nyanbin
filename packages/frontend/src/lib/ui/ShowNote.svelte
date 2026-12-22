@@ -54,10 +54,10 @@
 					<li>
 						<span class="meta"><strong><bdi>{safeFilename(file.name, $t('files.unnamed'))}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type || $t('files.unknown_type')}</bdi></small></span>
 						<span class="actions">
-							{#if canPreview(file)}<Button type="button" onclick={() => { seen.add(file); previewed = open ? undefined : index }} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</Button>{/if}
+							{#if canPreview(file)}<Button type="button" onclick={() => (previewed = open ? undefined : index)} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</Button>{/if}
 							<Button data-testid={`download-file-${index}`} type="button" onclick={() => download(file)}>{$t('show.download')}</Button>
 						</span>
-						{#if open}<FilePreview id={`attachment-preview-${index}`} {file}/>{/if}
+						{#if open}<FilePreview id={`attachment-preview-${index}`} {file} onshown={() => seen.add(file)}/>{/if}
 					</li>
 				{/each}
 			</ul>

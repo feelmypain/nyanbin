@@ -41,10 +41,6 @@ export function localFileName(name: string, platform: string = process.platform)
   return platform === 'win32' ? name.replace(WINDOWS_RESERVED_CHARACTERS, '_') : name
 }
 
-/** An output file, from its name to its last byte. */
-type OutputFile = { state: 'taken' } | UnfinishedFile | { state: 'complete'; path: string }
-type UnfinishedFile = { state: 'unfinished'; path: string; handle: FileHandle }
-
 async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path)
@@ -64,43 +60,41 @@ async function confirmCreated(handle: FileHandle, path: string): Promise<void> {
   if (!entry.isFile() || !opened.isFile() || !sameFile) throw new Error(`${basename(path)} changed while it was being created`)
 }
 
-async function startFile(path: string): Promise<OutputFile> {
+/** Creates the file at `path`, unless something is there already. */
+async function createFile(path: string): Promise<FileHandle | undefined> {
   // Windows has no O_NOFOLLOW, and there an exclusive create still follows a
   // link whose target is missing, even a junction, which needs no privilege.
-  // So any existing entry counts as taken.
-  if (O_NOFOLLOW === undefined && (await pathExists(path))) return { state: 'taken' }
+  // So any existing entry counts.
+  if (O_NOFOLLOW === undefined && (await pathExists(path))) return undefined
   let handle: FileHandle
   try {
     handle = await open(path, OUTPUT_FLAGS, 0o600)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST' || (error as NodeJS.ErrnoException).code === 'ELOOP') return { state: 'taken' }
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST' || (error as NodeJS.ErrnoException).code === 'ELOOP') return undefined
     throw error
   }
   try {
     if (O_NOFOLLOW === undefined) await confirmCreated(handle, path)
-    return { state: 'unfinished', path, handle }
+    return handle
   } catch (error) {
     await handle.close()
     throw error
   }
 }
 
-async function finishFile({ path, handle }: UnfinishedFile, data: Uint8Array): Promise<OutputFile> {
-  try {
-    await handle.writeFile(data).finally(() => handle.close())
-    return { state: 'complete', path }
-  } catch (error) {
-    // Under its real name, half a file would pass for the whole one.
-    await rm(path, { force: true })
-    throw error
-  }
-}
-
 async function createOutputFile(directory: string, name: string, data: Uint8Array): Promise<string> {
   for (let index = 0; index < 10_000; index++) {
-    let file = await startFile(resolve(directory, index === 0 ? name : markFilename(name, ` (${index})`)))
-    if (file.state === 'unfinished') file = await finishFile(file, data)
-    if (file.state === 'complete') return file.path
+    const path = resolve(directory, index === 0 ? name : markFilename(name, ` (${index})`))
+    const handle = await createFile(path)
+    if (!handle) continue
+    try {
+      await handle.writeFile(data).finally(() => handle.close())
+      return path
+    } catch (error) {
+      // Under its real name, half a file would pass for the whole one.
+      await rm(path, { force: true })
+      throw error
+    }
   }
   throw new Error(`could not choose an unused output name for ${escapeTerminalLine(name)}`)
 }
@@ -206,21 +200,11 @@ export async function writeNoteText(text: string, raw: boolean, output: Output =
   }
 }
 
-/** What opens a note, or why revealing it would only waste a read. */
-type Key =
-  | { kind: 'link secret'; secret: Uint8Array; password?: string }
-  | { kind: 'password'; password: string; secret?: Uint8Array }
-  | { kind: 'missing'; reason: string }
-
-// Each kind keeps the other key if it was given: a v1.4.0 note needs both, and
-// for any other note one too many does no harm.
-function chooseKey({ passwordProtected }: NoteInfo, secret?: Uint8Array, password?: string): Key {
-  if (passwordProtected) {
-    if (password) return { kind: 'password', password, secret }
-    return { kind: 'missing', reason: 'this note is password protected; pass its password with --password or --password-stdin' }
-  }
-  if (secret) return { kind: 'link secret', secret, password }
-  return { kind: 'missing', reason: 'this link is incomplete: it is missing the secret after the #' }
+/** What is missing to open a note, so that revealing it would only waste a read. */
+function missingKey({ passwordProtected }: NoteInfo, secret?: Uint8Array, password?: string): string | undefined {
+  if (passwordProtected && !password) return 'this note is password protected; pass its password with --password or --password-stdin'
+  if (!passwordProtected && !secret) return 'this link is incomplete: it is missing the secret after the #'
+  return undefined
 }
 
 /**
@@ -265,12 +249,13 @@ export async function download(input: URL | string, options: DownloadOptions = {
   const { api, id, secret } = await findNote(input, options.signal)
   // Info is passive: whatever makes the note impossible to open has to come out here, before the read is spent.
   const info = await api.info(id)
-  const key = chooseKey(info, secret, options.password)
-  if (key.kind === 'missing') throw new NyanbinError('INVALID_LINK', `${key.reason}. No read was used.`)
+  const missing = missingKey(info, secret, options.password)
+  if (missing) throw new NyanbinError('INVALID_LINK', `${missing}. No read was used.`)
   const { envelope } = await api.reveal(id).catch((error: unknown) => {
     throw error instanceof NyanbinError && error.uncertain ? explained(error, 'The read may have been used.') : error
   })
-  const payload = await decryptPayload(envelope, { id, lifecycle: info.lifecycle, secret: key.secret, password: key.password }).catch((error: unknown) => {
+  // A v1.4.0 note needs both keys, and for any other note one too many does no harm.
+  const payload = await decryptPayload(envelope, { id, lifecycle: info.lifecycle, secret, password: options.password }).catch((error: unknown) => {
     throw explained(error, 'Revealing the note consumed a read.')
   })
   await deliver(payload, options.all ?? false, options.raw ?? false)

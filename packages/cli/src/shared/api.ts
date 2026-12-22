@@ -156,24 +156,18 @@ function asObject<T>(fields: { [K in keyof T]-?: Check<T[K]> }): Check<T> {
 
 const asProtocol: Check<typeof PROTOCOL_VERSION> = (value) => (value === PROTOCOL_VERSION ? value : invalid('server protocol is unsupported'))
 
-function asId(value: unknown): string {
-  validateId(value)
+// The protocol's own checks name what they refuse.
+const asValid = <T>(validate: (value: unknown) => asserts value is T) => (value: unknown): T => {
+  validate(value)
   return value
 }
-
-function asShortCode(value: unknown): string {
-  validateShortCode(value)
-  return value
-}
+const asId = asValid<string>(validateId)
+const asShortCode = asValid<string>(validateShortCode)
+const asLifecycle = asValid<Lifecycle>(validateLifecycle)
 
 function asDeleteToken(value: unknown): string {
   validateBase64Url(value as string, { length: DELETE_TOKEN_BYTES, label: 'delete token' })
   return value as string
-}
-
-function asLifecycle(value: unknown): Lifecycle {
-  validateLifecycle(value)
-  return value
 }
 
 // A format this client does not know is no use to it, but no reason to fail either.

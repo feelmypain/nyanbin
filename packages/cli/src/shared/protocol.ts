@@ -503,23 +503,19 @@ export async function decryptPayload(envelope: string, options: DecryptOptions):
   if (password === '' && secret === undefined) fail('INVALID_LINK', 'a link secret or password is required to decrypt')
   // Each PBKDF2 run costs 600,000 iterations, so keys are derived one at a time
   // and only after the previous candidate failed, and a factor is never derived twice.
-  const factors = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
-  const factor = (value: string) => {
-    let derived = factors.get(value)
-    if (derived === undefined) factors.set(value, (derived = passwordFactor(value, parsed.salt)))
-    return derived
-  }
+  let derived: Promise<Uint8Array<ArrayBuffer>> | undefined
+  const factor = () => (derived ??= passwordFactor(password, parsed.salt))
   const candidates: Array<() => Promise<CryptoKey>> = []
   if (password !== '') {
     // A password note: the password alone.
-    candidates.push(async () => derivePasswordKey(await factor(password)))
+    candidates.push(async () => derivePasswordKey(await factor()))
     // A v1.4.0 note, which mixed both.
-    if (secret !== undefined) candidates.push(async () => deriveSecretKey(secret, await factor(password)))
+    if (secret !== undefined) candidates.push(async () => deriveSecretKey(secret, await factor()))
   }
   if (secret !== undefined) {
     // A link-secret note, perhaps opened with a password it never had, typed or
     // autofilled. Its own salt gives it away, and then this key costs nothing.
-    const linkSecretKey = async () => deriveSecretKey(secret, await factor(''))
+    const linkSecretKey = async () => deriveSecretKey(secret, await passwordFactor('', parsed.salt))
     if (hasLinkSecretSalt(parsed.salt)) candidates.unshift(linkSecretKey)
     else candidates.push(linkSecretKey)
   }

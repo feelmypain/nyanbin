@@ -18,10 +18,9 @@ use crate::{AppState, config::CorsPolicy};
 /// Cross-origin access for `/api/*` per `NYANBIN_CORS_ORIGINS`. Credentials
 /// are never allowed; the only request header the API needs is content-type.
 pub async fn cors(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
-    let policy = &state.config.cors;
-    if *policy == CorsPolicy::Off {
+    let Some(policy) = &state.config.cors else {
         return next.run(request).await;
-    }
+    };
     let allowed = allowed_origin(policy, request.headers().get(ORIGIN));
     let (mut response, granted) = if request.method() == Method::OPTIONS {
         let granted: &[_] = &[
@@ -61,15 +60,10 @@ pub async fn cors(State(state): State<Arc<AppState>>, request: Request, next: Ne
 
 fn allowed_origin(policy: &CorsPolicy, origin: Option<&HeaderValue>) -> Option<HeaderValue> {
     match policy {
-        CorsPolicy::Off => None,
         CorsPolicy::Any => Some(HeaderValue::from_static("*")),
-        CorsPolicy::List(origins) => {
-            let value = origin?.to_str().ok()?;
-            origins
-                .iter()
-                .any(|allowed| allowed == value)
-                .then(|| origin.cloned())?
-        }
+        CorsPolicy::List(origins) => origin
+            .filter(|sent| origins.iter().any(|allowed| *sent == allowed))
+            .cloned(),
     }
 }
 
@@ -79,11 +73,6 @@ mod tests {
 
     fn origin(value: &str) -> HeaderValue {
         HeaderValue::from_str(value).unwrap()
-    }
-
-    #[test]
-    fn off_policy_never_allows() {
-        assert!(allowed_origin(&CorsPolicy::Off, Some(&origin("https://a.example"))).is_none());
     }
 
     #[test]

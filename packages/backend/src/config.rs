@@ -49,10 +49,9 @@ pub struct Branding {
     pub imprint_url: String,
 }
 
-/// Cross-origin access policy for `/api/*`. Credentials are never allowed.
+/// The origins that may use `/api/*`. Credentials are never allowed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CorsPolicy {
-    Off,
     Any,
     List(Vec<String>),
 }
@@ -76,7 +75,8 @@ pub struct Config {
     /// Keys the pseudonymous client buckets; from `NYANBIN_BUCKET_SECRET`.
     pub bucket_key: hmac::Key,
     pub trusted_proxy_cidrs: Vec<IpNet>,
-    pub cors: CorsPolicy,
+    /// None when no other origin may.
+    pub cors: Option<CorsPolicy>,
     pub storage_budget_bytes: u64,
     pub bucket_bytes_per_hour: u64,
     pub meter_resync_interval: Duration,
@@ -221,14 +221,14 @@ fn default_global_limit(operation: Operation, shared: u32) -> u32 {
     }
 }
 
-fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
+fn parse_cors(value: &str) -> Result<Option<CorsPolicy>, String> {
     let entries: Vec<&str> = value
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect();
     if entries.is_empty() {
-        return Ok(CorsPolicy::Off);
+        return Ok(None);
     }
     if entries.contains(&"*") {
         if entries.len() != 1 {
@@ -237,7 +237,7 @@ fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
                     .into(),
             );
         }
-        return Ok(CorsPolicy::Any);
+        return Ok(Some(CorsPolicy::Any));
     }
     let mut origins = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -262,7 +262,7 @@ fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
             origins.push(canonical);
         }
     }
-    Ok(CorsPolicy::List(origins))
+    Ok(Some(CorsPolicy::List(origins)))
 }
 
 fn text(name: &str, default: &str) -> Result<String, String> {
@@ -452,39 +452,25 @@ mod tests {
     }
 
     #[test]
-    fn cors_default_is_off() {
-        assert_eq!(parse_cors("").unwrap(), CorsPolicy::Off);
-        assert_eq!(parse_cors("  ").unwrap(), CorsPolicy::Off);
-    }
-
-    #[test]
-    fn cors_wildcard_is_any_and_exclusive() {
-        assert_eq!(parse_cors("*").unwrap(), CorsPolicy::Any);
-        assert!(parse_cors("*,https://a.example").is_err());
-    }
-
-    #[test]
-    fn cors_accepts_exact_origins_only() {
+    fn cors_is_off_or_for_any_origin_or_for_exact_ones() {
+        assert_eq!(parse_cors("  "), Ok(None));
+        assert_eq!(parse_cors("*"), Ok(Some(CorsPolicy::Any)));
+        // Each is kept once, as browsers spell it.
+        let listed = ["https://a.example", "http://b.example:8080"].map(String::from);
         assert_eq!(
-            parse_cors("https://a.example, http://b.example:8080").unwrap(),
-            CorsPolicy::List(vec![
-                "https://a.example".into(),
-                "http://b.example:8080".into()
-            ])
+            parse_cors("HTTPS://A.EXAMPLE:443, http://b.example:8080, https://a.example"),
+            Ok(Some(CorsPolicy::List(listed.into())))
         );
-        assert!(parse_cors("https://a.example/path").is_err());
-        assert!(parse_cors("https://a.example/").is_err());
-        assert!(parse_cors("ftp://a.example").is_err());
-        assert!(parse_cors("https://user:pw@a.example").is_err());
-        assert!(parse_cors("https://*.a.example").is_err());
-        assert!(parse_cors("https://%2A.a.example").is_err());
-    }
-
-    #[test]
-    fn cors_canonicalizes_valid_origin_spellings() {
-        assert_eq!(
-            parse_cors("HTTPS://EXAMPLE.COM:443").unwrap(),
-            CorsPolicy::List(vec!["https://example.com".into()])
-        );
+        for value in [
+            "*,https://a.example",
+            "https://a.example/path",
+            "https://a.example/",
+            "ftp://a.example",
+            "https://user:pw@a.example",
+            "https://*.a.example",
+            "https://%2A.a.example",
+        ] {
+            assert!(parse_cors(value).is_err(), "{value}");
+        }
     }
 }

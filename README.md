@@ -95,7 +95,7 @@ The app reads the header from the right, skips the listed addresses, and takes t
 
 ### Logs
 
-The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. nginx's error log holds both too: at the level `error` for every failure, and at `notice`, which the official image uses, also for every upload over 16 KB; `error_log … crit;` prevents that, as in the examples. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
+The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. nginx's error log holds both too: at the level `error` for every failure, and at `notice`, which the official image uses, also for every upload over about 10 KB; `error_log … crit;` prevents that, as in the examples. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
 
 ### Check the result
 
@@ -114,7 +114,7 @@ The app writes no request log, only startup messages and warnings. Proxies and C
 
 ## Configuration
 
-Every setting is an environment variable. The Compose file takes them from `.env` in the same folder, and `docker compose up -d --no-deps app` applies a change. A number that is left blank counts as not set. With a value that is not allowed, the app does not start. Times are in seconds and sizes in bytes, unless the table says otherwise.
+Every setting is an environment variable. The Compose file takes them from `.env` in the same folder, and `docker compose up -d --no-deps app` applies a change. A number that is left blank counts as not set. Images up to 1.7.2 do not start with a blank `NYANBIN_DEFAULT_EXPIRES_IN`, so leave that line out. With a value that is not allowed, the app does not start. Times are in seconds and sizes in bytes, unless the table says otherwise.
 
 ### Server
 

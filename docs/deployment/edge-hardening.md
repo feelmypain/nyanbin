@@ -115,7 +115,7 @@ Notes:
 - Do not add response caching, request coalescing, or retry-on-error for `/api/` — reveal consumes a read and must reach the app exactly as sent.
 - The app closes a connection that is idle for 30 seconds. If nginx keeps connections to the app open, which it does by default for an `upstream` block since version 1.29.7, set `keepalive_timeout 25s;` in that block. Otherwise a request can meet a connection that the app is just closing.
 - nginx receives an upload completely before it passes it on, as some CDNs do, and the app's reservation has to last that long. With the defaults, the largest note then needs a line of about 100 kbit/s. If you allow larger notes, raise `NYANBIN_RESERVATION_TTL_SECONDS` as well.
-- Keep note IDs and short codes out of the logs, so that a leaked log cannot be matched with notes. They are in the paths `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. If you need an access log, write a shortened path with a mapped log variable. The error log cannot be shortened. At the level `error`, it names the client and the path for every failure and every throttled request, and at the usual `notice` also for every upload over 16 KB. Use those levels only while you look for a fault.
+- Keep note IDs and short codes out of the logs, so that a leaked log cannot be matched with notes. They are in the paths `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. If you need an access log, write a shortened path with a mapped log variable. The error log cannot be shortened. At the level `error`, it names the client and the path for every failure and every throttled request, and at the usual `notice` also for every upload over about 10 KB. Use those levels only while you look for a fault.
 
 ## Post-quantum TLS
 

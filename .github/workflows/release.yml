@@ -1,21 +1,41 @@
 name: Nyanbin release
 
+# A version tag publishes. A run started by hand does the same work without publishing.
 on:
   workflow_dispatch:
   push:
     tags: ['v*.*.*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   REGISTRY: ${{ vars.CONTAINER_REGISTRY || 'ghcr.io' }}
   IMAGE_NAME: ${{ vars.CONTAINER_REGISTRY || 'ghcr.io' }}/${{ github.repository }}
 
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: CLI, server and tag name the same version
+        run: |
+          cli="$(node --print 'require("./packages/cli/package.json").version')"
+          server="$(sed -n 's/^version = "\(.*\)"$/\1/p' packages/backend/Cargo.toml)"
+          echo "CLI $cli, server $server, $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+          test "$cli" = "$server"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "v$cli" = "$GITHUB_REF_NAME"; fi
+
+  tests:
+    needs: version
+    uses: ./.github/workflows/test.yaml
+
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -67,6 +87,7 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: Nyanbin ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: ${{ runner.temp }}/release/*.tgz
       - name: Verify public CLI release asset

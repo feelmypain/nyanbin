@@ -4,9 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow runs all of this before it publishes.
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # With the name of the calling workflow, so that a release and a push don't cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,24 +33,48 @@ jobs:
         with:
           workspaces: packages/backend
       - run: pnpm install --frozen-lockfile
-      - name: Generated dependency inventory is current
-        run: pnpm licenses:generate && git diff --exit-code -- DEPENDENCY_LICENSES.csv
-      - name: OpenAPI spec is valid
-        run: npx --yes @redocly/cli@2.4.0 lint docs/api/openapi.yaml
-      - name: Generated OpenAPI JSON is current
-        run: pnpm run openapi:generate && git diff --exit-code -- packages/backend/openapi.json
-      - name: Type and package checks
-        run: pnpm run check
-      - name: CLI protocol unit tests
+      - name: Dependency inventory is current
+        run: pnpm run licenses:generate && git diff --exit-code -- DEPENDENCY_LICENSES.csv
+      - name: OpenAPI document is valid
+        run: npx --yes @redocly/cli@2.4.0 lint packages/backend/openapi.json
+      # Builds the CLI first. The web app takes its shared code and types from that build.
+      - name: CLI build and unit tests
         run: pnpm --filter nyanbin test
+      - name: Web type check
+        run: pnpm --filter @nyanbin/web check
+      - name: Web build
+        run: pnpm --filter @nyanbin/web build
       - name: Rust format
         run: cargo fmt --manifest-path packages/backend/Cargo.toml --check
       - name: Rust lint
         run: cargo clippy --manifest-path packages/backend/Cargo.toml --all-targets -- -D warnings
       - name: Rust tests
         run: cargo test --manifest-path packages/backend/Cargo.toml --locked
-      - name: Production build
-        run: pnpm run build
+      - name: Rust release build
+        run: pnpm --filter @nyanbin/backend build
+
+  # The CLI also promises Windows and Node 22. The other jobs use Node 24 on Linux.
+  cli:
+    # Other servers rarely have a Windows runner, and a job without a runner waits forever.
+    if: ${{ github.server_url == 'https://github.com' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            node: 24
+          - os: ubuntu-latest
+            node: 22
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter nyanbin
+      - run: pnpm --filter nyanbin test
 
   e2e:
     # Playwright 1.60 ships no browsers for Ubuntu 26.04, which ubuntu-latest
@@ -62,10 +89,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Only the CLI bundle is used on the host; the app under test is built inside Docker.
+      # Only the CLI runs on the host; the app under test is built inside Docker.
       - run: pnpm --filter nyanbin build
-      - name: Shared protocol and API unit contracts
-        run: pnpm --filter nyanbin test
       - run: pnpm exec playwright install --with-deps
       - name: Browser and CLI interoperability tests
         run: pnpm test

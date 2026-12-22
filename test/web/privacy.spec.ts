@@ -40,9 +40,7 @@ for (const password of [undefined, 'a password for the blue cat']) {
       await page.getByTestId('password-toggle').check()
       await page.getByTestId('password').fill(password)
     }
-    const reserved = page.waitForResponse('**/api/notes/reserve')
     await page.getByTestId('create-button').click()
-    const { deleteToken } = await (await reserved).json()
     if (password) {
       await page.getByTestId('create-short').click()
       await expect(page.getByTestId('short-link')).toBeVisible()
@@ -56,7 +54,9 @@ for (const password of [undefined, 'a password for the blue cat']) {
     await expect(reader.getByTestId('result')).toContainText(text)
     await reader.getByRole('button', { name: 'Preview' }).click()
     await expect(reader.getByTestId('revealed-files')).toContainText('content of the private file')
+    const revocation = page.waitForRequest((request) => request.method() === 'DELETE')
     await page.getByTestId('revoke-button').click()
+    const { deleteToken } = (await revocation).postDataJSON()
     await expect(page.getByRole('heading', { name: 'This note is sleeping elsewhere.' })).toBeVisible()
 
     expect(requests.length).toBeGreaterThan(10)
@@ -66,6 +66,7 @@ for (const password of [undefined, 'a password for the blue cat']) {
       expect(content.startsWith(`${baseURL}/`) || content.startsWith('blob:'), `${request} stays on this server`).toBe(true)
     }
     // The server must see the delete token to accept it, and only then.
+    expect(deleteToken).toHaveLength(43)
     const withToken = requests.filter(({ content }) => content.includes(deleteToken)).map(({ request }) => request)
     const id = new URL(link).pathname.split('/').pop()
     expect(withToken).toEqual([...(password ? [`POST /api/notes/${id}/short`] : []), `DELETE /api/notes/${id}`])

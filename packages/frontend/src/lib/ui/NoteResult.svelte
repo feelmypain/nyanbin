@@ -9,11 +9,10 @@
 	import Button from './Button.svelte'
 	import CopyButton from './CopyButton.svelte'
 	import QR from './QR.svelte'
-	interface Props { note: SealedNote; ongone: (revoked: boolean) => void; oncreateanother: () => void }
-	let { note, ongone, oncreateanother }: Props = $props()
+	/** `kept`: a link was copied or opened, so it can be found again without this page. */
+	interface Props { note: SealedNote; kept?: boolean; ongone: (revoked: boolean) => void; oncreateanother: () => void }
+	let { note, kept = false, ongone, oncreateanother }: Props = $props()
 
-	/** A link was copied or opened, so it can be found again without this page. */
-	let kept = $state(false)
 	const short = new Action(async () => buildShortUrl(location.origin, (await ask(API.createShort(note.id, note.deleteToken))).code))
 	const revoke = new Action(async () => {
 		await ask(API.deleteNote(note.id, note.deleteToken))

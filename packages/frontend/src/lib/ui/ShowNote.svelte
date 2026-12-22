@@ -17,7 +17,7 @@
 	const seen = new SvelteSet<PrivateFile>()
 	// A text is read by the time the tab is closed, and a question would be in the way of every
 	// reader. An attachment that nobody has looked at yet is worth one.
-	$effect(() => leaving.guard(last ? 'copy' : null, seen.size < payload.files.length))
+	$effect(() => leaving.guard(last ? 'copy' : null, () => seen.size < payload.files.length))
 
 	function download(file: PrivateFile) {
 		seen.add(file)

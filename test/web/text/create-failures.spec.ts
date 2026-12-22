@@ -1,6 +1,26 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createNoteSuccessfully, parseNoteLink, readsLeft, seal, SERVER } from '../../utils'
 import { about, changeStatus, hold, home, NOTE, refusal, refuse, RESERVE, watchClipboard } from '../support'
+
+/** Creates a note whose upload arrives or not, and which the server then never confirms. */
+async function createUnconfirmed(page: Page, text: string, { arrives }: { arrives: boolean }) {
+  await page.route(NOTE, async (route) => {
+    if (arrives && route.request().method() === 'PUT') await route.fetch()
+    await route.abort()
+  })
+  await page.goto('/')
+  await page.getByTestId('text-field').fill(text)
+  await page.getByTestId('create-button').click()
+  const view = page.getByTestId('create-unconfirmed')
+  await expect(view.getByRole('alert')).toContainText('may have been stored all the same')
+  await expect(view.getByRole('alert')).toBeFocused()
+  return {
+    view,
+    link: await view.getByTestId('share-link').inputValue(),
+    check: view.getByRole('button', { name: 'Check again' }),
+    back: view.getByRole('button', { name: 'Back to the draft' }),
+  }
+}
 
 test('the link appears although the answer to the upload was lost', async ({ page }) => {
   await page.route(NOTE, async (route) => {
@@ -20,52 +40,85 @@ test('an upload that was cut off is sent once more', async ({ page }) => {
 
 test('a note that the server never confirms keeps its link', async ({ page }) => {
   const readClipboard = await watchClipboard(page)
-  await page.route(NOTE, async (route) => {
-    if (route.request().method() === 'PUT') await route.fetch()
-    await route.abort()
-  })
-  await page.goto('/')
-  await page.getByTestId('text-field').fill('Stored, as far as anyone knows.')
-  await page.getByTestId('create-button').click()
-  const view = page.getByTestId('create-unconfirmed')
-  await expect(view.getByRole('alert')).toContainText('may have been stored all the same')
-  await expect(view.getByRole('alert')).toBeFocused()
-  const link = await view.getByTestId('share-link').inputValue()
+  const { view, link, check } = await createUnconfirmed(page, 'Stored, as far as anyone knows.', { arrives: true })
   await view.getByTestId('copy-link').click()
   await expect.poll(readClipboard).toBe(link)
   await about(page).click()
   await page.getByTestId('leave-dialog').getByRole('button', { name: 'Stay on this page' }).click()
 
-  const check = view.getByRole('button', { name: 'Check again' })
+  await check.click()
+  await expect(view.getByRole('alert').last()).toHaveText(/^The server could not be reached\./)
   await refuse(page, NOTE, 429, 'rate_limited', { 'retry-after': '30' })
   await check.click()
-  await expect(view.getByRole('alert')).toContainText('Try again in 30 seconds.')
+  await expect(view.getByRole('alert').last()).toContainText('Try again in 30 seconds.')
+  await expect(view.getByRole('alert').last()).toBeFocused()
+  await page.unroute(NOTE)
+  await check.click()
+  await expect(page.getByTestId('create-result').getByTestId('share-link')).toHaveValue(link)
+  expect(await readsLeft(parseNoteLink(link))).toBe(1)
+  // The link was copied before it was confirmed, so nothing is lost with it.
+  await page.getByTestId('create-another').click()
+  await expect(page.getByTestId('text-field')).toHaveValue('')
+})
+
+test('a note that never arrived is sent again by checking', async ({ page }) => {
+  const { link, check } = await createUnconfirmed(page, 'Arrived in the end.', { arrives: false })
   await page.unroute(NOTE)
   await check.click()
   await expect(page.getByTestId('create-result').getByTestId('share-link')).toHaveValue(link)
   expect(await readsLeft(parseNoteLink(link))).toBe(1)
 })
 
-test('a note that was never stored leads back to its draft', async ({ page }) => {
-  const draft = page.getByTestId('text-field')
-  const view = page.getByTestId('create-unconfirmed')
-  await page.route(NOTE, (route) => route.abort())
-  await page.goto('/')
-  await draft.fill('Never arrived.')
-  await page.getByTestId('create-button').click()
-  await view.getByRole('button', { name: 'Back to the draft' }).click()
-  await page.getByTestId('leave-confirm').click()
-  await expect(draft).toBeFocused()
-  await expect(draft).toHaveValue('Never arrived.')
-
-  await page.getByTestId('create-button').click()
-  await expect(view).toBeVisible()
+test('a note that is gone by the time it is asked for leads back to its draft', async ({ page }) => {
+  const { link, check } = await createUnconfirmed(page, 'Read before anyone knew.', { arrives: true })
+  await fetch(`${SERVER}/api/notes/${parseNoteLink(link).id}/reveal`, { method: 'POST' })
   await page.unroute(NOTE)
-  await view.getByRole('button', { name: 'Check again' }).click()
-  await expect(page.getByRole('alert')).toContainText('could not be created')
-  await expect(draft).toHaveValue('Never arrived.')
+  await check.click()
+  await expect(page.getByRole('heading', { name: 'This note is sleeping elsewhere.' })).toBeFocused()
+  await page.getByRole('button', { name: 'Back to the draft' }).click()
+  await expect(page.getByTestId('text-field')).toHaveValue('Read before anyone knew.')
   await page.getByTestId('create-button').click()
   await expect(page.getByTestId('create-result')).toBeVisible()
+})
+
+test('a question about leaving goes away once the link is confirmed', async ({ page }) => {
+  const dialog = page.getByTestId('leave-dialog')
+  const { link, check, back } = await createUnconfirmed(page, 'Confirmed at the last moment.', { arrives: true })
+  for (const leave of [back, about(page)]) {
+    await page.unroute(NOTE)
+    const release = await hold(page, NOTE, (route) => (leave === back ? route.abort() : route.continue()))
+    await check.click()
+    await leave.click()
+    await expect(dialog).toBeVisible()
+    release()
+    if (leave === back) await dialog.getByRole('button', { name: 'Stay on this page' }).click()
+  }
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('heading', { name: 'Your link is ready.' })).toBeFocused()
+  await expect(page.getByTestId('share-link')).toHaveValue(link)
+})
+
+test('a check that hangs does not hold up the next note', async ({ page }) => {
+  const text = page.getByTestId('text-field')
+  const first = await createUnconfirmed(page, 'Asked for in vain.', { arrives: true })
+  await page.unroute(NOTE)
+  const release = await hold(page, new RegExp(parseNoteLink(first.link).id))
+  await first.check.click()
+  await first.back.click()
+  await page.getByTestId('leave-confirm').click()
+  await expect(text).toBeFocused()
+  await expect(text).toHaveValue('Asked for in vain.')
+
+  await page.route(NOTE, (route) => (route.request().url().includes(parseNoteLink(first.link).id) ? route.fallback() : route.abort()))
+  await page.getByTestId('create-button').click()
+  await expect(first.view.getByTestId('share-link')).not.toHaveValue(first.link)
+  const second = await first.view.getByTestId('share-link').inputValue()
+  await first.check.click()
+  await expect(first.view.getByRole('alert')).toHaveCount(2)
+  // What becomes of the first note no longer matters here.
+  release()
+  await expect(first.check).toBeEnabled()
+  await expect(first.view.getByTestId('share-link')).toHaveValue(second)
 })
 
 test('a refused note keeps its draft and says why', async ({ page }) => {
@@ -119,8 +172,12 @@ test('leaving asks first while the note is being created', async ({ page }) => {
   const dialog = page.getByTestId('leave-dialog')
   await expect(dialog).toContainText('Leave before the link is ready?')
   await dialog.getByRole('button', { name: 'Stay on this page' }).click()
+  await about(page).click()
+  await expect(dialog).toBeVisible()
+  // Now the link is there to be seen, and leaving would lose something else.
   release()
-  await expect(page.getByTestId('create-result')).toBeVisible()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('heading', { name: 'Your link is ready.' })).toBeFocused()
 })
 
 test('a draft survives a look at another page', async ({ page }) => {

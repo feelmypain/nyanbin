@@ -47,7 +47,9 @@ export type Output = {
 /** Whether a stream ends in a file. */
 export function isFile(output: Output): output is Output & { fd: number } {
   try {
-    return output.fd !== undefined && fstatSync(output.fd).isFile()
+    // import() reads what the last fstatSync() of plain numbers found, and after a pipe it does not follow
+    // links to packages any more, as pnpm makes them. BigInts are kept apart.
+    return output.fd !== undefined && fstatSync(output.fd, { bigint: true }).isFile()
   } catch {
     return false
   }

@@ -3,36 +3,13 @@ use std::{env, process::ExitCode, time::Duration};
 use nyanbin::{
     config::Config,
     note::is_note_id,
+    rate_limit::Operation,
     store::{Store, StoreError, Switch},
 };
 
 const DEFAULT_BLOCK_TTL_SECONDS: u64 = 3_600;
 const MAX_BLOCK_TTL_SECONDS: u64 = 31_536_000;
 const COUNTER_MINUTES: usize = 5;
-const COUNTERS: &[&str] = &[
-    "reserve",
-    "reserve_limited",
-    "reserve_disabled",
-    "commit",
-    "commit_limited",
-    "commit_disabled",
-    "commit_pressure",
-    "commit_quota",
-    "reveal",
-    "reveal_limited",
-    "info",
-    "info_limited",
-    "delete",
-    "delete_limited",
-    "short_create",
-    "short_create_limited",
-    "short_create_disabled",
-    "short_resolve",
-    "short_resolve_limited",
-    "short_resolve_disabled",
-    "short_resolve_hit",
-    "short_resolve_miss",
-];
 const USAGE: &str = "Usage:
   nyanbin-admin stats
   nyanbin-admin switch <writes_off|writes_small_only|short_off|resolve_hardened> <on|off>
@@ -72,16 +49,16 @@ async fn run() -> Result<(), String> {
 
     let config = Config::from_env()?;
     let store = Store::connect(&config).await?;
-    let answer = execute(&store, command).await;
+    let answer = execute(&store, &config, command).await;
     println!("{}", answer.map_err(|error| error.to_string())?);
     Ok(())
 }
 
-async fn execute(store: &Store, command: Command) -> Result<String, StoreError> {
+async fn execute(store: &Store, config: &Config, command: Command) -> Result<String, StoreError> {
     let outcome = |done, yes, no| if done { yes } else { no };
     Ok(match command {
         Command::Help => USAGE.to_string(),
-        Command::Stats => stats(store).await?,
+        Command::Stats => stats(store, config.storage_budget_bytes).await?,
         Command::Switch { switch, on } => {
             store.set_switch(switch, on).await?;
             format!("switch {}={}", switch.name(), outcome(on, "on", "off"))
@@ -105,17 +82,38 @@ async fn execute(store: &Store, command: Command) -> Result<String, StoreError> 
     })
 }
 
-async fn stats(store: &Store) -> Result<String, StoreError> {
-    let mut lines = vec![
-        format!("storage_bytes={}", store.meter_bytes().await?),
-        format!("blocked_buckets={}", store.blocked_bucket_count().await?),
-    ];
+/// The names of the counters that the store keeps for an operation.
+fn counters(operation: Operation) -> impl Iterator<Item = String> {
+    let mut kinds = vec!["", "_limited", "_limited_global"];
+    if operation.switch().is_some() {
+        kinds.push("_disabled");
+    }
+    kinds.extend(match operation {
+        Operation::Commit => &["_pressure", "_quota"][..],
+        Operation::ShortResolve => &["_hit", "_miss"],
+        _ => &[],
+    });
+    let name = operation.name();
+    kinds.into_iter().map(move |kind| format!("{name}{kind}"))
+}
+
+async fn stats(store: &Store, budget: u64) -> Result<String, StoreError> {
+    let used = store.meter_bytes().await?;
+    let mut lines = vec![format!("storage_bytes={used}")];
+    // The server refuses large notes from 90% of the budget, and all from 98%.
+    if let Some(percent) = (used * 100).checked_div(budget) {
+        lines.push(format!("storage_budget_bytes={budget}"));
+        lines.push(format!("storage_used_percent={percent}"));
+    }
+    let blocked = store.blocked_bucket_count().await?;
+    lines.push(format!("blocked_buckets={blocked}"));
     for (switch, on) in Switch::ALL.into_iter().zip(store.switches().await?) {
         lines.push(format!("switch.{}={on}", switch.name()));
     }
     lines.push(format!("counters_last_{COUNTER_MINUTES}m:"));
-    let totals = store.counter_totals(COUNTERS, COUNTER_MINUTES).await?;
-    for (name, total) in COUNTERS.iter().zip(totals) {
+    let names: Vec<String> = Operation::ALL.into_iter().flat_map(counters).collect();
+    let totals = store.counter_totals(&names, COUNTER_MINUTES).await?;
+    for (name, total) in names.iter().zip(totals) {
         lines.push(format!("  {name}={total}"));
     }
     lines.push("top_rejected_buckets:".to_string());

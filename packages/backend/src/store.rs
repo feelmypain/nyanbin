@@ -310,7 +310,7 @@ local function time_left(counter)
 end
 local function limited(by_client, wait)
   count(operation .. '_limited')
-  if by_client then note_refusal(operation, bucket) end
+  if by_client then note_refusal(operation, bucket) else count(operation .. '_limited_global') end
   return {'limited', tostring(math.ceil(wait / 1000))}
 end
 if ARGV[10] == '1' then write_when_full() end
@@ -949,7 +949,7 @@ impl Store {
     /// only; no client identifiers.
     pub async fn counter_totals(
         &self,
-        names: &[&str],
+        names: &[String],
         minutes: usize,
     ) -> Result<Vec<u64>, StoreError> {
         let minute = self.seconds().await? / 60;

@@ -5,7 +5,6 @@
 	import { Failure, retryHint } from '$lib/failure.svelte'
 	import { t } from '$lib/i18n'
 	import { brandName } from '$lib/status'
-	import Button from '$lib/ui/Button.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
 	import Outcome from '$lib/ui/Outcome.svelte'
 
@@ -45,7 +44,7 @@
 	{@const { failure } = view}
 	<Outcome title={$t('short.error_title')}>
 		<p class="notice error" role="alert">{failure.status === 429 ? $t('common.rate_limited', { retry: $retryHint(failure) }) : failure.code === 'short_disabled' ? $t('short.paused') : $t('short.error_body')}</p>
-		<Button type="button" onclick={() => resolve()}>{$t('common.retry')}</Button>
+		<button type="button" onclick={() => resolve()}>{$t('common.retry')}</button>
 	</Outcome>
 {/if}
 <style>div { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }</style>

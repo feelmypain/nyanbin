@@ -4,7 +4,6 @@
 	import { locale, t } from '$lib/i18n'
 	import { leaving } from '$lib/leaving.svelte'
 	import { focus, formatBytes, safeFilename } from '$lib/utils'
-	import Button from './Button.svelte'
 	import CopyButton from './CopyButton.svelte'
 	import FilePreview, { canPreview } from './FilePreview.svelte'
 	import MarkdownView from './MarkdownView.svelte'
@@ -54,8 +53,8 @@
 					<li>
 						<span class="meta"><strong><bdi>{safeFilename(file.name, $t('files.unnamed'))}</bdi></strong><small><bdi>{formatBytes(file.size, $locale)}</bdi> · <bdi>{file.type || $t('files.unknown_type')}</bdi></small></span>
 						<span class="actions">
-							{#if canPreview(file)}<Button type="button" onclick={() => (previewed = open ? undefined : index)} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</Button>{/if}
-							<Button data-testid={`download-file-${index}`} type="button" onclick={() => download(file)}>{$t('show.download')}</Button>
+							{#if canPreview(file)}<button type="button" onclick={() => (previewed = open ? undefined : index)} aria-expanded={open} aria-controls={`attachment-preview-${index}`}>{open ? $t('show.close_preview') : $t('common.preview')}</button>{/if}
+							<button data-testid={`download-file-${index}`} type="button" onclick={() => download(file)}>{$t('show.download')}</button>
 						</span>
 						{#if open}<FilePreview id={`attachment-preview-${index}`} {file} onshown={() => seen.add(file)}/>{/if}
 					</li>
@@ -64,4 +63,4 @@
 		</section>
 	{/if}
 </section>
-<style>.heading { display: flex; justify-content: space-between; gap: var(--space-4); align-items: center; margin-bottom: var(--space-5); } .heading h1 { margin-top: var(--space-3); } .heading :global(.eyebrow) { border-color: var(--success); background: var(--success-surface); color: var(--success); } .cat { color: var(--accent-600); font: 700 var(--text-lg)/1 var(--font-mono); } .notice.warning { margin-bottom: var(--space-5); } .content, .files { padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-panel); } .content > :global(pre) { margin-bottom: var(--space-4); } .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; } .files { margin-top: var(--space-5); } .files h2 { margin-bottom: var(--space-3); } ul { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; } li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); } .meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; } .meta strong { display: block; overflow-wrap: anywhere; } .meta small { color: var(--ink-muted); } .actions { display: flex; gap: var(--space-2); } @media (max-width: 35rem) { li { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; } .actions :global(button) { flex: 1; } }</style>
+<style>.heading { display: flex; justify-content: space-between; gap: var(--space-4); align-items: center; margin-bottom: var(--space-5); } .heading h1 { margin-top: var(--space-3); } .heading :global(.eyebrow) { border-color: var(--success); background: var(--success-surface); color: var(--success); } .cat { color: var(--accent-600); font: 700 var(--text-lg)/1 var(--font-mono); } .notice.warning { margin-bottom: var(--space-5); } .content, .files { padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-panel); } .content > :global(pre) { margin-bottom: var(--space-4); } .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; } .files { margin-top: var(--space-5); } .files h2 { margin-bottom: var(--space-3); } ul { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; } li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); } .meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; } .meta strong { display: block; overflow-wrap: anywhere; } .meta small { color: var(--ink-muted); } .actions { display: flex; gap: var(--space-2); } @media (max-width: 35rem) { li { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; } .actions button { flex: 1; } }</style>

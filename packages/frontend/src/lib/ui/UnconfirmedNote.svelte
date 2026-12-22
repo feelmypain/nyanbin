@@ -4,7 +4,6 @@
 	import { retryHint, type Failure } from '$lib/failure.svelte'
 	import { t } from '$lib/i18n'
 	import { focus } from '$lib/utils'
-	import Button from './Button.svelte'
 	import CopyButton from './CopyButton.svelte'
 	/** `onsettled`: the note is stored, or it is not there and will not come. `kept`: its link was copied. */
 	interface Props { error: UnconfirmedNoteError; onsettled: (error: UnconfirmedNoteError, stored: boolean, kept: boolean) => void; onback: () => void }
@@ -32,9 +31,9 @@
 	<p class="notice error" role="alert" {@attach focus}>{$t('create.unconfirmed')}</p>
 	<label><span>{$t('result.share_link')}</span><textarea data-testid="share-link" dir="ltr" readonly rows="3" value={error.note.url}></textarea></label>
 	<div class="actions">
-		<Button variant="primary" type="button" disabled={check.now.state === 'working'} onclick={check.run}>{check.now.state === 'working' ? $t('common.working') : $t('create.check')}</Button>
+		<button class="primary" type="button" disabled={check.now.state === 'working'} onclick={check.run}>{check.now.state === 'working' ? $t('common.working') : $t('create.check')}</button>
 		<CopyButton data-testid="copy-link" text={error.note.url} label={$t('result.copy')} failure={$t('result.copy_failed')} oncopied={() => (kept = true)}/>
-		<Button type="button" onclick={onback}>{$t('create.back')}</Button>
+		<button type="button" onclick={onback}>{$t('create.back')}</button>
 	</div>
 	{#if check.now.state === 'failed'}<p class="notice error" role="alert" {@attach focus}>{explain(check.now.failure)}</p>{/if}
 </section>

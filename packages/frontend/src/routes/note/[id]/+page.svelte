@@ -6,7 +6,6 @@
 	import { locale, t } from '$lib/i18n'
 	import { leaving } from '$lib/leaving.svelte'
 	import { brandName } from '$lib/status'
-	import Button from '$lib/ui/Button.svelte'
 	import Loader from '$lib/ui/Loader.svelte'
 	import Outcome from '$lib/ui/Outcome.svelte'
 	import ShowNote from '$lib/ui/ShowNote.svelte'
@@ -133,17 +132,17 @@
 {:else if view.state === 'unknown'}
 	<Outcome title={$t('show.error_title')}>
 		<p class="notice error" role="alert">{view.failure.status === 429 ? $t('show.errors.rate_limited', { retry: $retryHint(view.failure) }) : $t('show.errors.info')}</p>
-		<Button type="button" onclick={() => load()}>{$t('common.retry')}</Button>
+		<button type="button" onclick={() => load()}>{$t('common.retry')}</button>
 	</Outcome>
 {:else if view.state === 'failed'}
 	<Outcome title={$t('show.error_title')}>
 		{#if isLimited(view.note)}
 			<p class="notice error" role="alert">{view.failure.code === 'NETWORK_ERROR' ? $t('show.errors.network') : $t('show.errors.reveal_consumed')}</p>
 			<p>{$t('show.retry_consumed_help')}</p>
-			<Button type="button" onclick={() => load()}>{$t('show.retry_reveal')}</Button>
+			<button type="button" onclick={() => load()}>{$t('show.retry_reveal')}</button>
 		{:else}
 			<p class="notice error" role="alert">{$t('show.errors.unlimited')}</p>
-			<Button type="button" onclick={() => load()}>{$t('common.retry')}</Button>
+			<button type="button" onclick={() => load()}>{$t('common.retry')}</button>
 		{/if}
 	</Outcome>
 {:else if view.state === 'opened'}
@@ -174,13 +173,13 @@
 						<TextInput id="show-note-password" data-testid="show-note-password" type="password" autocomplete="off" label={$t('common.password')} help={$t('show.password_help')} bind:value={password}/>
 					</details>
 				{/if}
-				<Button data-testid="show-note-button" variant="primary" type="submit">
+				<button class="primary" data-testid="show-note-button" type="submit">
 					{#if view.state === 'opening'}<Loader/> {view.stage === 'decrypting' ? $t('show.decrypting') : limited ? $t('show.revealing') : $t('common.loading')}
 					{:else}{limited && state === 'gate' ? $t('show.reveal') : $t('show.open')}{/if}
-				</Button>
+				</button>
 			</fieldset>
 		</form>
 		<p class="help">{note.passwordProtected && !link?.secret ? $t('show.password_shared_help') : $t('show.fragment_help')}</p>
 	</section>
 {/if}
-<style>.center { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }.gate { max-width: 42rem; margin-inline: auto; padding: var(--space-5); }.gate header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.cat { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }dl { display: grid; grid-template-columns: 1fr 1fr; margin-block: var(--space-4); border-block: 1px solid var(--border); }dl div { padding: var(--space-3); }dt { color: var(--ink-muted); font-size: var(--text-sm); }dd { margin: 0; font-weight: 700; }fieldset { display: grid; gap: var(--space-4); }fieldset > :global(button) { width: 100%; }.legacy-password { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }.legacy-password[open] { padding-bottom: var(--space-4); }.legacy-password summary { min-height: 2.75rem; cursor: pointer; color: var(--ink-soft); font-weight: 700; }.legacy-password[open] summary { margin-bottom: var(--space-3); }.gate > .help { margin-top: var(--space-4); }@media (max-width: 30rem) { .gate { padding: var(--space-4); } .cat { display: none; } dl { grid-template-columns: 1fr; } }</style>
+<style>.center { display: flex; min-height: 18rem; align-items: center; justify-content: center; gap: var(--space-2); }.gate { max-width: 42rem; margin-inline: auto; padding: var(--space-5); }.gate header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }.cat { color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }dl { display: grid; grid-template-columns: 1fr 1fr; margin-block: var(--space-4); border-block: 1px solid var(--border); }dl div { padding: var(--space-3); }dt { color: var(--ink-muted); font-size: var(--text-sm); }dd { margin: 0; font-weight: 700; }fieldset { display: grid; gap: var(--space-4); }fieldset > button { width: 100%; }.legacy-password { padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }.legacy-password[open] { padding-bottom: var(--space-4); }.legacy-password summary { min-height: 2.75rem; cursor: pointer; color: var(--ink-soft); font-weight: 700; }.legacy-password[open] summary { margin-bottom: var(--space-3); }.gate > .help { margin-top: var(--space-4); }@media (max-width: 30rem) { .gate { padding: var(--space-4); } .cat { display: none; } dl { grid-template-columns: 1fr; } }</style>

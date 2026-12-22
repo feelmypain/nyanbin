@@ -3,13 +3,12 @@
 	let last = $state.raw<{ by: symbol; ok: boolean }>()
 </script>
 <script lang="ts">
-	import type { ComponentProps } from 'svelte'
+	import type { HTMLButtonAttributes } from 'svelte/elements'
 	import { t } from '$lib/i18n'
 	import { copy } from '$lib/utils'
-	import Button from './Button.svelte'
 	/** `failure`: what to do instead when the browser does not allow it. */
 	interface Props { text: string; label: string; failure: string; oncopied?: () => void }
-	let { text, label, failure, oncopied, ...rest }: Props & ComponentProps<typeof Button> = $props()
+	let { text, label, failure, oncopied, ...rest }: HTMLButtonAttributes & Props = $props()
 	const self = Symbol()
 	let copied = $derived(last?.by === self ? last.ok : undefined)
 
@@ -19,7 +18,7 @@
 		if (ok) oncopied?.()
 	}
 </script>
-<Button {...rest} type="button" onclick={run}>{copied ? $t('result.copied') : label}</Button>
+<button {...rest} type="button" onclick={run}>{copied ? $t('result.copied') : label}</button>
 <span class="sr-only" aria-live="polite">{#key last}{copied ? $t('result.copied') : ''}{/key}</span>
 {#if copied === false}<p class="notice error" role="alert">{failure}</p>{/if}
 <style>

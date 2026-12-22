@@ -6,7 +6,6 @@
 	import { leaving } from '$lib/leaving.svelte'
 	import type { MessageKey } from '$lib/messages'
 	import { focus, formatExpiry } from '$lib/utils'
-	import Button from './Button.svelte'
 	import CopyButton from './CopyButton.svelte'
 	import QR from './QR.svelte'
 	/** `kept`: a link was copied or opened, so it can be found again without this page. */
@@ -40,7 +39,7 @@
 	}
 </script>
 {#snippet copyButton(link: 'link' | 'short', url: string)}
-	<CopyButton variant="primary" data-testid={`copy-${link}`} text={url} label={$t('result.copy')} failure={$t('result.copy_failed')} oncopied={() => (kept = true)}/>
+	<CopyButton class="primary" data-testid={`copy-${link}`} text={url} label={$t('result.copy')} failure={$t('result.copy_failed')} oncopied={() => (kept = true)}/>
 {/snippet}
 <section class="panel result" data-testid="create-result" aria-labelledby="result-title">
 	<header>
@@ -52,7 +51,7 @@
 	<div class="actions">
 		{@render copyButton('link', note.url)}
 		<a class="button-link" href={note.url} target="_blank" rel="noopener noreferrer" onclick={() => (kept = true)}>{$t('result.open')}</a>
-		<Button type="button" data-testid="create-another" disabled={revoke.now.state === 'working'} onclick={createAnother}>{$t('result.create_another')}</Button>
+		<button type="button" data-testid="create-another" disabled={revoke.now.state === 'working'} onclick={createAnother}>{$t('result.create_another')}</button>
 	</div>
 	<div class="details">
 		<QR value={note.url}/>
@@ -69,7 +68,7 @@
 				<label><span>{$t('result.short_link')}</span><textarea data-testid="short-link" dir="ltr" readonly rows="2" value={short.now.result}></textarea></label>
 				<div class="actions">{@render copyButton('short', short.now.result)}</div>
 			{:else}
-				<Button data-testid="create-short" disabled={short.now.state === 'working'} type="button" onclick={short.run}>{short.now.state === 'working' ? $t('common.working') : $t('result.short_create')}</Button>
+				<button data-testid="create-short" disabled={short.now.state === 'working'} type="button" onclick={short.run}>{short.now.state === 'working' ? $t('common.working') : $t('result.short_create')}</button>
 				{#if short.now.state === 'failed'}<p class="notice error" role="alert" {@attach focus}>{explain(short.now.failure, 'result.short_failed')}</p>{/if}
 			{/if}
 		</section>
@@ -77,7 +76,7 @@
 	<section aria-labelledby="creator-title">
 		<h3 id="creator-title">{$t('result.revoke_summary')}</h3>
 		<p>{$t('result.revoke_help')}</p>
-		<Button variant="danger" data-testid="revoke-button" disabled={revoke.now.state === 'working'} type="button" onclick={revoke.run}>{revoke.now.state === 'working' ? $t('common.working') : $t('result.revoke')}</Button>
+		<button class="danger" data-testid="revoke-button" disabled={revoke.now.state === 'working'} type="button" onclick={revoke.run}>{revoke.now.state === 'working' ? $t('common.working') : $t('result.revoke')}</button>
 		{#if revoke.now.state === 'failed'}<div class="notice error revoke-error" role="alert" {@attach focus}><span aria-hidden="true">(=ｘﻌｘ=)</span><p>{explain(revoke.now.failure, 'result.revoke_failed')}</p></div>{/if}
 	</section>
 </section>

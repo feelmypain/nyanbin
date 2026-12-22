@@ -1,7 +1,8 @@
 # API Stability Policy
 
 This document defines the compatibility guarantees for the Nyanbin public
-HTTP API, described by [`openapi.yaml`](./openapi.yaml) and served as JSON at
+HTTP API, described by
+[`openapi.json`](../../packages/backend/openapi.json) and served at
 `GET /api/openapi.json`.
 
 ## Two version axes

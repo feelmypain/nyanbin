@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import Ajv, { type ValidateFunction } from 'ajv'
-import { parse } from 'yaml'
 import { encodeBase64Url, hashDeleteToken, PROTOCOL_VERSION } from '../../packages/cli/src/shared/protocol'
 import { commitNote, SERVER, type ApiReservation } from '../utils'
 
@@ -117,13 +116,13 @@ async function expectError(
   expectValid('Error', body)
 }
 
-test('served OpenAPI JSON matches the committed YAML source', async () => {
+test('the server hands out the OpenAPI document as it is committed', async () => {
   const response = await fetch(`${SERVER}/api/openapi.json`)
   expect(response.status).toBe(200)
   expect(response.headers.get('content-type')).toContain('application/json')
   const served = await response.json()
   expect((served as OpenApiDocument).openapi).toBe('3.1.0')
-  expect(served).toEqual(parse(readFileSync('docs/api/openapi.yaml', 'utf8')))
+  expect(served).toEqual(JSON.parse(readFileSync('packages/backend/openapi.json', 'utf8')))
 })
 
 test('every response across a full note lifecycle validates against its schema', async () => {

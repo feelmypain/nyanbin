@@ -124,7 +124,7 @@ Every setting is an environment variable. The Compose file takes them from `.env
 | `NYANBIN_TRUSTED_PROXY_CIDRS` | empty | addresses with a prefix length, such as `/32` | [Proxies](#trusted-proxies) that may name the client, separated by commas |
 | `NYANBIN_CORS_ORIGINS` | empty | origins such as `https://app.example`, or `*` | Other websites whose scripts may use the API, separated by commas. Cookies and other credentials are never allowed |
 | `NYANBIN_LISTEN_ADDR` | `0.0.0.0:8000` | | Address and port of the app |
-| `NYANBIN_FRONTEND_PATH` | `../frontend/build` | | Folder with the built web app. The app reads it once, at startup, so a new build needs a restart |
+| `NYANBIN_FRONTEND_PATH` | `../frontend/build` | | Folder with the built web app. The app reads all of it into memory once, at startup, so a changed file needs a restart. It does not compress files itself, but uses a `.br` or `.gz` copy that lies beside one |
 | `NYANBIN_REDIS_URL` | `redis://127.0.0.1/` | `redis://` or `rediss://` | Address of Valkey |
 | `NYANBIN_REDIS_PREFIX` | `nyanbin:` | 1–128 bytes, without spaces and `*?[]\` | Start of every key in Valkey |
 | `NYANBIN_REDIS_TIMEOUT_MS` | `2000` | 100–30,000 | Timeout for Valkey, in milliseconds |
@@ -137,10 +137,10 @@ The image and the Compose file set `NYANBIN_LISTEN_ADDR`, `NYANBIN_FRONTEND_PATH
 | --- | --- | --- | --- |
 | `NYANBIN_MAX_ENVELOPE_BYTES` | `1048576` | 89–16,777,216 | Largest encrypted note. Files may take up three quarters of it: 767 KiB by default, 12 MiB at most |
 | `NYANBIN_MAX_EXPIRES_IN` | `604800` | 1–31,536,000 | Longest lifetime |
-| `NYANBIN_DEFAULT_EXPIRES_IN` | `86400` | 1 to the longest lifetime | Lifetime if the user chooses none. Lower it too if you set the longest lifetime below a day |
+| `NYANBIN_DEFAULT_EXPIRES_IN` | `86400`, or the longest lifetime if that is shorter | 1 to the longest lifetime | Lifetime if the user chooses none |
 | `NYANBIN_MAX_READS` | `100` | 1–1,000,000 | Highest reveal limit |
 | `NYANBIN_DEFAULT_MAX_READS` | `1` | 0 to the highest reveal limit | Reveal limit if the user chooses none; `0` means no limit |
-| `NYANBIN_RESERVATION_TTL_SECONDS` | `120` | 10–600 | Time between reserving a note and the arrival of its upload at the app. nginx passes an upload on only once it is complete, so raise this if you allow large notes |
+| `NYANBIN_RESERVATION_TTL_SECONDS` | `120` | 10–600 | Time between reserving a note and the arrival of its upload at the app. nginx passes an upload on only once it is complete, so by default the largest note needs a line of about 100 kbit/s. If you allow larger notes, raise this as well |
 
 ### Rate limits
 
@@ -178,7 +178,7 @@ Every operation on notes has two limits: one for each client, and one for all cl
 | `NYANBIN_BRANDING_LOGO_URL` | empty | complete URL, up to 2,048 bytes | Logo in the header. Browsers load it only from the instance itself, so mount the file into the app, for example as `/app/frontend/logo.png` |
 | `NYANBIN_BRANDING_IMPRINT_URL` | empty | complete URL, up to 2,048 bytes | Your imprint, linked in the footer |
 
-Write URLs in full, such as `https://paste.example/logo.png`, and without a user name or password. With just `/logo.png`, the app does not start. If a logo cannot be loaded, the built-in one appears.
+Write URLs in full, such as `https://paste.example/logo.png`, and without a user name or password. With just `/logo.png`, the app does not start. If a logo cannot be loaded, the built-in one appears. A mounted logo has to be readable for user 10001; if it is not, a warning at startup names it. Restart the app after you replace it.
 
 ### Compose file only
 
@@ -245,7 +245,7 @@ docker compose exec app nyanbin-admin stats
 
 - `/api/live` answers as long as the process runs. `/api/ready` answers `200` only if Valkey works too, and `503` otherwise.
 - Without Valkey, the app does not start, and a running app refuses everything that concerns notes. It recovers by itself once Valkey is back.
-- The app closes a connection that is idle for 30 seconds, takes longer than 30 seconds to send its headers, or stalls for 30 seconds in the middle of a request or an answer. Only the upload of a note may be larger than 16 KiB.
+- The app closes a connection that is idle for 30 seconds, takes longer than 30 seconds to send its headers, stalls for 30 seconds in the middle of a request, or stops reading an answer for a minute. Only the upload of a note may be larger than 16 KiB.
 - The container runs as user 10001 with a read-only file system, no capabilities, `no-new-privileges`, and a small `/tmp`. Keep these settings if you write your own Compose file, and pin the image to a version.
 
 ## Command line

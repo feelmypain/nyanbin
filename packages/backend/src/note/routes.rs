@@ -67,21 +67,12 @@ pub async fn reserve(
     let random = SystemRandom::new();
     let (delete_token_bytes, delete_token) = generate_delete_token(&random)?;
     let delete_hash = sha256_hex(&delete_token_bytes);
-    let reservation_ttl = state.config.reservation_ttl;
-
+    let ttl = state.config.reservation_ttl;
     for _ in 0..MAX_ID_ATTEMPTS {
         let id = generate_id(&random)?;
-        if let Some(expires_at) = state
-            .store
-            .reserve(
-                &id,
-                request.expires_in,
-                max_reads,
-                &delete_hash,
-                reservation_ttl,
-            )
-            .await?
-        {
+        let store = &state.store;
+        let reserved = store.reserve(&id, request.expires_in, max_reads, &delete_hash, ttl);
+        if let Some(expires_at) = reserved.await? {
             let response = ReserveResponse {
                 id,
                 delete_token,

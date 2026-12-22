@@ -192,11 +192,10 @@ fn validate_envelope(id: &str, request: &CommitRequest, config: &Config) -> Resu
     if header[0] != PROTOCOL_VERSION || &header[1..33] != id.as_bytes() {
         return Err(invalid_envelope());
     }
-    let expires_at = u64::from_be_bytes(header[33..41].try_into().map_err(|_| invalid_envelope())?);
-    let encoded_reads =
-        u32::from_be_bytes(header[41..45].try_into().map_err(|_| invalid_envelope())?);
-    let max_reads = (encoded_reads != 0).then_some(encoded_reads);
-    if expires_at != request.lifecycle.expires_at || max_reads != request.lifecycle.max_reads {
+    let expires_at = request.lifecycle.expires_at.to_be_bytes();
+    // Zero stands for no limit.
+    let max_reads = request.lifecycle.max_reads.unwrap_or(0).to_be_bytes();
+    if header[33..41] != expires_at || header[41..45] != max_reads {
         return Err(ApiError::reservation_mismatch(
             "Envelope header does not match the reserved lifecycle",
         ));

@@ -593,17 +593,14 @@ impl Store {
         delete_hash: &str,
         ttl: Duration,
     ) -> Result<Option<u64>, StoreError> {
-        let reply = self
-            .run(
-                self.call(&RESERVE)
-                    .key(self.key("reservation", id))
-                    .key(self.key("note", id))
-                    .arg(expires_in)
-                    .arg(max_reads.map(|reads| reads.to_string()).unwrap_or_default())
-                    .arg(delete_hash)
-                    .arg(ttl.as_secs()),
-            )
-            .await?;
+        let mut call = self.call(&RESERVE);
+        call.key(self.key("reservation", id))
+            .key(self.key("note", id))
+            .arg(expires_in)
+            .arg(max_reads.map(|reads| reads.to_string()).unwrap_or_default())
+            .arg(delete_hash)
+            .arg(ttl.as_secs());
+        let reply = self.run(&call).await?;
         match state(&reply) {
             ("ok", [expires_at]) => number(expires_at).map(Some),
             ("collision", _) => Ok(None),
@@ -618,33 +615,24 @@ impl Store {
         admission: &Admission,
         config: &Config,
     ) -> Result<(), ApiError> {
-        let lifecycle = &request.lifecycle;
+        let max_reads = request.lifecycle.max_reads;
         let envelope_chars = request.envelope.len() as u64;
-        let reply = self
-            .run_in_time(
-                self.call(&COMMIT)
-                    .key(self.key("reservation", id))
-                    .key(self.key("note", id))
-                    .arg(id)
-                    .arg(lifecycle.expires_at)
-                    .arg(
-                        lifecycle
-                            .max_reads
-                            .map(|reads| reads.to_string())
-                            .unwrap_or_default(),
-                    )
-                    .arg(&request.delete_token_hash)
-                    .arg(&request.envelope)
-                    .arg(u8::from(request.password_protected))
-                    .arg(decoded_len(envelope_chars))
-                    .arg(stored_footprint(envelope_chars))
-                    .arg(config.storage_budget_bytes)
-                    .arg(SMALL_NOTE_BYTES)
-                    .arg(config.bucket_bytes_per_hour)
-                    .arg(&admission.client_bucket),
-                admission.clock,
-            )
-            .await?;
+        let mut call = self.call(&COMMIT);
+        call.key(self.key("reservation", id))
+            .key(self.key("note", id))
+            .arg(id)
+            .arg(request.lifecycle.expires_at)
+            .arg(max_reads.map(|reads| reads.to_string()).unwrap_or_default())
+            .arg(&request.delete_token_hash)
+            .arg(&request.envelope)
+            .arg(u8::from(request.password_protected))
+            .arg(decoded_len(envelope_chars))
+            .arg(stored_footprint(envelope_chars))
+            .arg(config.storage_budget_bytes)
+            .arg(SMALL_NOTE_BYTES)
+            .arg(config.bucket_bytes_per_hour)
+            .arg(&admission.client_bucket);
+        let reply = self.run_in_time(&mut call, admission.clock).await?;
         match state(&reply) {
             ("ok", _) => Ok(()),
             ("missing", _) => Err(ApiError::new(
@@ -697,15 +685,9 @@ impl Store {
         offered_hash: &str,
         clock: StoreClock,
     ) -> Result<(), ApiError> {
-        let reply = self
-            .run_in_time(
-                self.call(&DELETE)
-                    .key(self.key("note", id))
-                    .arg(id)
-                    .arg(offered_hash),
-                clock,
-            )
-            .await?;
+        let mut call = self.call(&DELETE);
+        call.key(self.key("note", id)).arg(id).arg(offered_hash);
+        let reply = self.run_in_time(&mut call, clock).await?;
         match state(&reply) {
             ("ok", _) => Ok(()),
             (state, _) => Err(refusal(state)),
@@ -715,14 +697,11 @@ impl Store {
     /// Operator revocation: ends a note (and its short code) or its
     /// reservation, without a delete token. Returns true when there was one.
     pub async fn revoke(&self, id: &str) -> Result<bool, StoreError> {
-        let reply = self
-            .run(
-                self.call(&REVOKE)
-                    .key(self.key("note", id))
-                    .key(self.key("reservation", id))
-                    .arg(id),
-            )
-            .await?;
+        let mut call = self.call(&REVOKE);
+        call.key(self.key("note", id))
+            .key(self.key("reservation", id))
+            .arg(id);
+        let reply = self.run(&call).await?;
         Ok(state(&reply).0 == "ok")
     }
 
@@ -735,17 +714,13 @@ impl Store {
         code: &str,
         clock: StoreClock,
     ) -> Result<Option<(StatusCode, String)>, ApiError> {
-        let reply = self
-            .run_in_time(
-                self.call(&SHORT_CREATE)
-                    .key(self.key("note", id))
-                    .key(self.key("short", code))
-                    .arg(id)
-                    .arg(offered_hash)
-                    .arg(code),
-                clock,
-            )
-            .await?;
+        let mut call = self.call(&SHORT_CREATE);
+        call.key(self.key("note", id))
+            .key(self.key("short", code))
+            .arg(id)
+            .arg(offered_hash)
+            .arg(code);
+        let reply = self.run_in_time(&mut call, clock).await?;
         match state(&reply) {
             ("ok", _) => Ok(Some((StatusCode::CREATED, code.to_string()))),
             ("exists", [code]) => Ok(Some((StatusCode::OK, code.clone()))),
@@ -779,9 +754,7 @@ impl Store {
     ) -> Result<StoreClock, ApiError> {
         let limit = config.rate_limits.get(operation);
         let hardened = config.rate_limits.hardened(operation).unwrap_or_default();
-        let (reserved_id, seconds) = upload.map_or_else(Default::default, |upload| {
-            (upload.reserved_id, upload.seconds)
-        });
+        let upload = upload.unwrap_or_default();
         let mut call = self.call(&RATE_LIMIT);
         call.arg(config.rate_limit_window.as_millis() as u64)
             .arg(operation.name())
@@ -792,8 +765,8 @@ impl Store {
             .arg(hardened.global)
             .arg(operation.switch().map_or("", Switch::name))
             .arg(u8::from(operation.works_when_full()))
-            .arg(reserved_id)
-            .arg(seconds);
+            .arg(upload.reserved_id)
+            .arg(upload.seconds);
         // The first request after Valkey restarted, or closed an idle
         // connection, finds that connection gone. Only this script is sent a
         // second time: it does no harm when both were run.
@@ -873,11 +846,8 @@ impl Store {
     /// between is never overwritten.
     pub async fn recount_meter(&self) -> Result<MeterSnapshot, StoreError> {
         self.meter_bytes().await?;
-        let (bytes, notes): (i64, u64) = self.run(&self.call(&RECOUNT)).await?;
-        Ok(MeterSnapshot {
-            bytes: bytes.max(0) as u64,
-            notes,
-        })
+        let (bytes, notes) = self.run(&self.call(&RECOUNT)).await?;
+        Ok(MeterSnapshot { bytes, notes })
     }
 
     /// Full reconciliation, run at startup and by `nyanbin-admin resync`:

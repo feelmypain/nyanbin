@@ -219,47 +219,47 @@ fn default_global_limit(operation: Operation, shared: u32) -> u32 {
 }
 
 fn parse_cors(value: &str) -> Result<Option<CorsPolicy>, String> {
-    let entries: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
+    let entries: Vec<&str> = list(value).collect();
     if entries.is_empty() {
         return Ok(None);
     }
-    if entries.contains(&"*") {
-        if entries.len() != 1 {
-            return Err(
-                "NYANBIN_CORS_ORIGINS must be either '*' or a list of exact origins, not both"
-                    .into(),
-            );
-        }
+    if entries == ["*"] {
         return Ok(Some(CorsPolicy::Any));
     }
-    let mut origins = Vec::with_capacity(entries.len());
+    if entries.contains(&"*") {
+        return Err(
+            "NYANBIN_CORS_ORIGINS must be either '*' or a list of exact origins, not both".into(),
+        );
+    }
+    let mut origins = Vec::new();
     for entry in entries {
         let parsed = url::Url::parse(entry)
             .map_err(|_| format!("invalid origin in NYANBIN_CORS_ORIGINS: {entry}"))?;
+        let canonical = parsed.origin().ascii_serialization();
+        // An address with anything besides its origin is longer than that.
         // A `*` in a host would never match: origins are compared as text.
         let valid = matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|host| !host.contains('*'))
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.query().is_none()
-            && parsed.fragment().is_none()
-            && parsed.path() == "/"
+            && parsed.as_str() == format!("{canonical}/")
+            && !canonical.contains('*')
             && !entry.ends_with('/');
         if !valid {
             return Err(format!(
                 "NYANBIN_CORS_ORIGINS entries must be exact scheme://host[:port] origins; got: {entry}"
             ));
         }
-        let canonical = parsed.origin().ascii_serialization();
         if !origins.contains(&canonical) {
             origins.push(canonical);
         }
     }
     Ok(Some(CorsPolicy::List(origins)))
+}
+
+/// The entries of a comma-separated setting.
+fn list(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
 }
 
 fn text(name: &str, default: &str) -> Result<String, String> {
@@ -332,7 +332,6 @@ fn safe_optional_url(name: &str) -> Result<String, String> {
     let parsed = url::Url::parse(&value)
         .map_err(|_| format!("{name} must be blank or an absolute HTTP(S) URL"))?;
     if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
@@ -344,9 +343,7 @@ fn safe_optional_url(name: &str) -> Result<String, String> {
 }
 
 fn parse_cidrs(value: &str) -> Result<Vec<IpNet>, String> {
-    let parts = value.split(',').map(str::trim);
-    parts
-        .filter(|part| !part.is_empty())
+    list(value)
         .map(|part| {
             let network = part.parse().map(canonical_network);
             network.map_err(|_| format!("invalid CIDR in NYANBIN_TRUSTED_PROXY_CIDRS: {part}"))

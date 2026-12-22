@@ -124,6 +124,7 @@ pub struct Admission {
 
 /// A commit whose body is still on its way. Its reservation must not run out
 /// before the upload is done.
+#[derive(Default)]
 pub struct Upload {
     pub reserved_id: String,
     pub seconds: u64,

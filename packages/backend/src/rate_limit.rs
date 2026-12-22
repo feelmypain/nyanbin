@@ -2,6 +2,8 @@
 //! for, and the middleware that asks the store before an operation runs.
 
 use axum::{
+    RequestExt,
+    body::HttpBody,
     extract::{ConnectInfo, Request, State},
     http::HeaderMap,
     middleware::Next,
@@ -18,8 +20,8 @@ use crate::{
     AppState,
     config::Config,
     error::ApiError,
-    note::hex,
-    store::{RateDecision, Switch},
+    note::{NoteId, hex},
+    store::{RateDecision, StoreClock, Switch},
 };
 
 /// Each operation has its own limits and counters, so that a flood of one
@@ -67,6 +69,16 @@ impl Operation {
             Self::Reveal | Self::Info | Self::Delete => None,
         }
     }
+
+    /// Whether the operation must work when Valkey has no memory left:
+    /// notes that are read or deleted are what frees some, and a recipient
+    /// with a short link has to get to the note first.
+    pub const fn works_when_full(self) -> bool {
+        matches!(
+            self,
+            Self::Reveal | Self::Info | Self::Delete | Self::ShortResolve
+        )
+    }
 }
 
 /// How many requests one window allows: from one client, and in total.
@@ -107,10 +119,38 @@ impl RateLimits {
     }
 }
 
-/// The pseudonym a client's requests are counted under. The middleware
-/// leaves it on the request for the commit handler's hourly byte quota.
+/// What the limiter leaves on a request it lets through.
 #[derive(Clone, Debug)]
-pub struct ClientBucket(pub String);
+pub struct Admission {
+    /// The pseudonym the client is counted under, also for its hourly bytes.
+    pub client_bucket: String,
+    /// For the deadline of the script that carries the request out.
+    pub clock: StoreClock,
+}
+
+/// A commit whose body is still on its way. Its reservation must not run out
+/// before the upload is done.
+pub struct Upload {
+    pub reserved_id: String,
+    pub seconds: u64,
+}
+
+/// The slowest upload a reservation waits for, in bytes per second.
+const SLOWEST_UPLOAD: u64 = 8_000;
+
+impl Upload {
+    async fn of(request: &mut Request, config: &Config) -> Option<Self> {
+        let NoteId(reserved_id) = request.extract_parts().await.ok()?;
+        // The announced length. A longer body than the limit is refused, so
+        // it gets no more time either.
+        let bytes = request.body().size_hint().lower();
+        let bytes = bytes.min(config.http_body_limit() as u64);
+        Some(Self {
+            reserved_id,
+            seconds: config.reservation_ttl.as_secs() + bytes / SLOWEST_UPLOAD,
+        })
+    }
+}
 
 pub async fn enforce(
     State((state, operation)): State<(Arc<AppState>, Operation)>,
@@ -118,14 +158,21 @@ pub async fn enforce(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let bucket = client_bucket(&state.config, peer, request.headers());
+    let client_bucket = client_bucket(&state.config, peer, request.headers());
+    let upload = match operation {
+        Operation::Commit => Upload::of(&mut request, &state.config).await,
+        _ => None,
+    };
     match state
         .store
-        .rate_limit(operation, &bucket, &state.config)
+        .rate_limit(operation, &client_bucket, upload, &state.config)
         .await?
     {
-        RateDecision::Allowed => {
-            request.extensions_mut().insert(ClientBucket(bucket));
+        RateDecision::Allowed(clock) => {
+            request.extensions_mut().insert(Admission {
+                client_bucket,
+                clock,
+            });
             Ok(next.run(request).await)
         }
         RateDecision::Limited { retry_after } => Err(ApiError::rate_limited(retry_after)),

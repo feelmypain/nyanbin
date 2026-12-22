@@ -278,11 +278,19 @@ test('a surge of unknown short codes arms the tripwire, but never replaces an op
       expect(new Set(statuses)).toEqual(new Set([404]))
     }
   }
-  await valkeyCli('DEL', tripwire)
+  // Any value but "1" is off, so it does not stand in the way like a hold does.
+  await valkeyCli('SET', tripwire, '0')
   await surge()
   const automatic = await valkeyNumber('TTL', tripwire)
   expect(automatic).toBeGreaterThan(590)
   expect(automatic).toBeLessThanOrEqual(600)
+
+  // From then on requests are counted apart. Together with those let through
+  // before, they would use up the smaller limits at once and lock everyone out.
+  const counted = await valkeyNumber('GET', `${PREFIX}:rate:short_resolve:global`)
+  await expectErrorBody(await resolveShort('999999'), 404, 'note_not_found')
+  expect(await valkeyNumber('GET', `${PREFIX}:rate:short_resolve_hardened:global`)).toBeGreaterThanOrEqual(1)
+  expect(await valkeyNumber('GET', `${PREFIX}:rate:short_resolve:global`)).toBeLessThanOrEqual(counted)
 
   // Set without an expiry, as `nyanbin-admin switch resolve_hardened on` does.
   await valkeyCli('SET', tripwire, '1')
@@ -292,7 +300,7 @@ test('a surge of unknown short codes arms the tripwire, but never replaces an op
 
 test('a blocked client is refused for as long as the block lasts, and counted for the operator', async () => {
   // The bucket is a keyed hash of the address, so take it from the counters this test's requests made.
-  const counters = await valkeyCli('KEYS', `${PREFIX}:rate:short_resolve:address:*`)
+  const counters = await valkeyCli('KEYS', `${PREFIX}:rate:short_resolve*:address:*`)
   const bucket = counters.trim().split(/\s+/)[0]?.split(':').at(-1) ?? ''
   expect(bucket).toMatch(/^[0-9a-f]{32}$/)
   const reserve = () =>

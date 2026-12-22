@@ -196,6 +196,14 @@ test('duplicate delivery returns the documented reservation mismatch conflict', 
   )
   for (const duplicate of duplicates) await expectError(duplicate, 409, 'reservation_mismatch')
   await deleteReservationNote(reservation)
+
+  // Nothing is left that could tell a used reservation from one that never was.
+  const afterwards = await fetch(`${SERVER}/api/notes/${reservation.id}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: requestBody,
+  })
+  await expectError(afterwards, 404, 'reservation_not_found')
 })
 
 test('a commit may spell a missing read limit as null', async () => {

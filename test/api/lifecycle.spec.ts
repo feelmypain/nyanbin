@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { execFile } from 'node:child_process'
+import http from 'node:http'
 import { promisify } from 'node:util'
-import { CLI, getLinkFromCLI, parseNoteLink, SERVER } from '../utils'
+import { CLI, getLinkFromCLI, parseNoteLink, reserveNote, SERVER, valkeyCli } from '../utils'
 
 const exec = promisify(execFile)
 
@@ -44,6 +45,24 @@ test('omitted maxReads uses the configured default', async () => {
   })
   expect(response.status).toBe(201)
   await expect(response.json()).resolves.toMatchObject({ lifecycle: { maxReads: 1 } })
+})
+
+test('a commit that is still arriving keeps its reservation alive', async () => {
+  const reservation = await reserveNote(SERVER)
+  const upload = http.request(`${SERVER}/api/notes/${reservation.id}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', 'content-length': 800_000 },
+  })
+  upload.on('error', () => {}) // It is broken off below.
+  upload.write('{')
+  try {
+    // The usual 120 seconds, plus one for every 8,000 bytes on their way.
+    const secondsLeft = async () => Number(await valkeyCli('TTL', `nyanbin:test:reservation:${reservation.id}`))
+    await expect.poll(secondsLeft).toBeGreaterThan(200)
+    expect(await secondsLeft()).toBeLessThanOrEqual(220)
+  } finally {
+    upload.destroy()
+  }
 })
 
 test('concurrent reveal consumes exactly the configured read cap', async () => {

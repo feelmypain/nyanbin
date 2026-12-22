@@ -16,7 +16,7 @@ use crate::{
         generate_delete_token, generate_id, generate_short_code, is_note_id, is_short_code, object,
         sha256_hex, validate_commit, validate_delete_token, validate_reserve,
     },
-    rate_limit::ClientBucket,
+    rate_limit::Admission,
     store::{CommitResult, DeleteResult, ShortCreateResult},
 };
 
@@ -122,7 +122,7 @@ pub async fn reserve(
 
 pub async fn commit(
     State(state): State<Arc<AppState>>,
-    Extension(ClientBucket(client_bucket)): Extension<ClientBucket>,
+    Extension(admission): Extension<Admission>,
     NoteId(id): NoteId,
     JsonObject(request): JsonObject<CommitRequest>,
 ) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
@@ -130,7 +130,7 @@ pub async fn commit(
     let mismatch = |message| ApiError::new(StatusCode::CONFLICT, "reservation_mismatch", message);
     match state
         .store
-        .commit(&id, &request, &client_bucket, &state.config)
+        .commit(&id, &request, &admission, &state.config)
         .await?
     {
         CommitResult::Created => Ok((StatusCode::CREATED, Json(CreateResponse { id }))),
@@ -156,9 +156,10 @@ pub async fn info(
 
 pub async fn reveal(
     State(state): State<Arc<AppState>>,
+    Extension(Admission { clock, .. }): Extension<Admission>,
     NoteId(id): NoteId,
 ) -> Result<Json<RevealResponse>, ApiError> {
-    let envelope = state.store.reveal(&id).await?;
+    let envelope = state.store.reveal(&id, clock).await?;
     Ok(Json(RevealResponse {
         protocol: crate::config::PROTOCOL_VERSION,
         envelope: envelope.ok_or_else(ApiError::not_found)?,
@@ -172,11 +173,12 @@ fn offered_hash(request: &DeleteTokenRequest) -> Result<String, ApiError> {
 
 pub async fn delete_note(
     State(state): State<Arc<AppState>>,
+    Extension(Admission { clock, .. }): Extension<Admission>,
     NoteId(id): NoteId,
     JsonObject(request): JsonObject<DeleteTokenRequest>,
 ) -> Result<StatusCode, ApiError> {
     let offered_hash = offered_hash(&request)?;
-    match state.store.delete(&id, &offered_hash).await? {
+    match state.store.delete(&id, &offered_hash, clock).await? {
         DeleteResult::Deleted => Ok(StatusCode::NO_CONTENT),
         DeleteResult::Missing => Err(ApiError::not_found()),
         DeleteResult::Forbidden => Err(ApiError::invalid_delete_token()),
@@ -185,6 +187,7 @@ pub async fn delete_note(
 
 pub async fn create_short(
     State(state): State<Arc<AppState>>,
+    Extension(Admission { clock, .. }): Extension<Admission>,
     NoteId(id): NoteId,
     JsonObject(request): JsonObject<DeleteTokenRequest>,
 ) -> Result<(StatusCode, Json<ShortResponse>), ApiError> {
@@ -192,7 +195,8 @@ pub async fn create_short(
     let random = SystemRandom::new();
     for _ in 0..MAX_ID_ATTEMPTS {
         let code = generate_short_code(&random)?;
-        return match state.store.create_short(&id, &offered_hash, &code).await? {
+        let store = &state.store;
+        return match store.create_short(&id, &offered_hash, &code, clock).await? {
             ShortCreateResult::Collision => continue,
             ShortCreateResult::Created => Ok((StatusCode::CREATED, Json(ShortResponse { code }))),
             ShortCreateResult::Exists { code } => {

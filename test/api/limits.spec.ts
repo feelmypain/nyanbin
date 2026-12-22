@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { commitNote, OPS_SERVER, reserveNote, waitReady } from '../utils'
+import { commitNote, OPS_SERVER, reserveNote, valkeyCli, waitReady } from '../utils'
 import { overOneConnection } from './connection'
 
 // Rate limiting is server-side and stateful; run once, on Chromium, strictly in order —
@@ -47,6 +47,12 @@ test(`info bucket admits ${INFO_LIMIT} requests per window, then 429 with Retry-
   }
   const limited = await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`)
   await expectRateLimited(limited, WINDOW_SECONDS)
+
+  // A counter from a time when the window was longer must not outlive the one set now.
+  const counter = await valkeyCli('KEYS', 'nyanbin:ops:rate:info:address:*')
+  expect(await valkeyCli('EXPIRE', counter, '3600')).toBe('1')
+  await expectRateLimited(await fetch(`${OPS_SERVER}/api/notes/${reservation.id}`), WINDOW_SECONDS)
+  expect(Number(await valkeyCli('TTL', counter))).toBeLessThanOrEqual(WINDOW_SECONDS)
 })
 
 test(`reveal bucket admits ${REVEAL_LIMIT} requests per window, then 429`, async () => {
@@ -149,4 +155,11 @@ test('hourly upload byte quota trips 429 with Retry-After up to the hour boundar
   expect(limited, 'byte quota must eventually refuse a commit').toBeDefined()
   expect(committedBytes).toBeLessThanOrEqual(BYTE_QUOTA)
   await expectRateLimited(limited as Response, 3600)
+
+  // The operator finds the client in the list of those refused most often.
+  const hour = Math.floor(Date.now() / 3_600_000)
+  const refused = await Promise.all(
+    [hour, hour - 1].map((at) => valkeyCli('ZRANGE', `nyanbin:ops:rej:commit:${at}`, '0', '-1')),
+  )
+  expect(refused.join('\n')).toMatch(/^[0-9a-f]{32}$/m)
 })

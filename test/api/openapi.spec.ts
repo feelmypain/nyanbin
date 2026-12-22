@@ -5,9 +5,6 @@ import { encodeBase64Url, hashDeleteToken, PROTOCOL_VERSION } from '../../packag
 import { commitNote, reserveNote, SERVER, type ApiReservation } from '../utils'
 import { overOneConnection } from './connection'
 
-// The API contract is browser-independent; run it once, on Chromium.
-test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs run once, on Chromium')
-
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 const randomId = () =>
   Array.from({ length: 32 }, () => BASE62[Math.floor(Math.random() * BASE62.length)]).join('')

@@ -1,21 +1,9 @@
 import { expect, test } from '@playwright/test'
-import { execFile } from 'node:child_process'
 import http from 'node:http'
-import { promisify } from 'node:util'
 import { CLI, getLinkFromCLI, parseNoteLink, reserveNote, SERVER, valkeyCli } from '../utils'
 
-const exec = promisify(execFile)
-
 async function valkeyTimeMs(): Promise<number> {
-  const { stdout } = await exec(
-    'docker',
-    ['compose', '-f', 'docker-compose.dev.yaml', 'exec', '-T', 'valkey', 'valkey-cli', '--raw', 'TIME'],
-    { cwd: process.cwd() },
-  )
-  const [seconds, microseconds] = stdout.trim().split(/\s+/).map(Number)
-  if (!Number.isSafeInteger(seconds) || !Number.isSafeInteger(microseconds)) {
-    throw new Error(`Invalid Valkey TIME response: ${stdout}`)
-  }
+  const [seconds, microseconds] = (await valkeyCli('TIME')).split(/\s+/).map(Number)
   return seconds * 1000 + Math.floor(microseconds / 1000)
 }
 

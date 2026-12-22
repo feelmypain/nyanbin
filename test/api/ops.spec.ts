@@ -8,9 +8,7 @@ import {
   type ApiReservation,
 } from '../utils'
 
-// Storage pressure and operator switches mutate instance-wide state; run once, on
-// Chromium, strictly in order. The pressure instance is isolated by its Redis prefix.
-test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs run once, on Chromium')
+// Strictly in order, because storage pressure and switches change the state of the whole pressure instance.
 test.describe.configure({ mode: 'serial' })
 
 // Mirrors the pressure service overrides in docker-compose.dev.yaml.

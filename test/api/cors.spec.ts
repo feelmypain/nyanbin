@@ -1,9 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { OPS_SERVER, SERVER, waitReady } from '../utils'
 
-// CORS is negotiated by the server, not the browser under test; run once, on Chromium.
-test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs run once, on Chromium')
-
 const ALLOWED_ORIGIN = 'https://allowed.example'
 
 async function preflight(server: string, origin: string): Promise<Response> {

@@ -2,9 +2,7 @@ import { expect, test } from '@playwright/test'
 import { commitNote, OPS_SERVER, reserveNote, valkeyCli, waitReady } from '../utils'
 import { overOneConnection } from './connection'
 
-// Rate limiting is server-side and stateful; run once, on Chromium, strictly in order —
-// every test below draws from the same per-client buckets on the ops instance.
-test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs run once, on Chromium')
+// Strictly in order, because all tests here draw from the same per-client buckets of the ops instance.
 test.describe.configure({ mode: 'serial' })
 
 // Mirrors the ops service overrides in docker-compose.dev.yaml.

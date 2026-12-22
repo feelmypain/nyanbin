@@ -6,10 +6,5 @@ const script = `try{const theme=localStorage.getItem('${THEME_STORAGE_KEY}');if(
 export const prerender = true
 
 export function GET() {
-	return new Response(script, {
-		headers: {
-			'content-type': 'text/javascript; charset=utf-8',
-			'cache-control': 'no-cache',
-		},
-	})
+	return new Response(script, { headers: { 'content-type': 'text/javascript; charset=utf-8' } })
 }

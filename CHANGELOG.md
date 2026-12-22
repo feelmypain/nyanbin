@@ -96,7 +96,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - CLI: a note over the server's size limit is refused before its files are read or anything is uploaded. The error names the size, the limit and the largest part.
 - CLI: errors say more. A failed connection names its cause, such as `ECONNREFUSED` or `DEPTH_ZERO_SELF_SIGNED_CERT`. A refusal after a redirect names the address to use.
 - CLI: in a terminal, `create` warns about a password with a line break inside, which the web app's password field cannot enter.
-- CLI: the package is 35 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
+- CLI: the package is 38 kB instead of 97 kB. Of inquirer, only the checkbox prompt is left.
 - Docs: the README is rewritten for people who run an instance. It names the allowed range of every setting and corrects how to find the address of a trusted proxy. The edge guide no longer says that nginx refuses direct requests during the TLS handshake; it answers them with `400`. The runbook says what helps when the store is nearly full: a lower `NYANBIN_MAX_EXPIRES_IN` does nothing for notes that are already stored.
 - Examples: nginx no longer logs the addresses of visitors beside the notes they created or opened, neither in its access log nor in its error log. HTTPS takes three small edits. The Traefik example requires `NYANBIN_TRUSTED_PROXY_CIDRS`, without which all visitors shared one set of rate limits.
 - CI: the CLI is also tested on Windows and on Node.js 22. A release runs all checks before it publishes anything, compares the tag with both versions, and marks a tag with a hyphen as a pre-release.

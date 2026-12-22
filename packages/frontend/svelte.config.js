@@ -7,6 +7,9 @@ export default {
 		// One script and one style sheet. Split up, a page came in thirty small files, and the last
 		// ones were asked for only after the first ones had run: one more round trip.
 		output: { bundleStrategy: 'single' },
+		// Otherwise the time of the build, which goes into the script. Every build would be a new
+		// download then, and nobody could compare what a server sends with a build of their own.
+		version: { name: 'nyanbin' },
 		csp: {
 			mode: 'hash',
 			directives: {

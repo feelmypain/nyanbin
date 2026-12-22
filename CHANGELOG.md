@@ -85,6 +85,7 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Server: the binary is 2 MB smaller.
 - Server: `/api/openapi.json` is no longer compressed, so it takes 46 kB instead of 7 kB. A proxy can still compress it. The document names the instance that it comes from as its server, and describes `maxReads: null` in a commit, which has always been accepted.
 - Web: the build holds each font once, as WOFF2, and shrinks from 4.9 MB to 2.8 MB. No browser that can run the app needs the WOFF copies.
+- Web: two builds of the same source are the same, byte for byte, so you can compare the files that a server sends with a build of your own. The time of the build used to be in the script, which also made every build a new download.
 - Web: a long note in the source view opens in a second or two. A 6 MB one took 15 seconds in Chrome, 22 in Firefox, and Safari gave up on it.
 - Web and CLI: an attachment whose name is not allowed on every system is sent under a similar one, such as `_env` for `.env`, instead of refused.
 - CLI: a second attachment with the same name is numbered, such as `report-2.txt`, instead of refused.

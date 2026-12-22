@@ -177,14 +177,20 @@ fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr {
     peer
 }
 
-/// One `X-Forwarded-For` entry: a bare address, or the `ip:port` and
-/// `[ipv6]:port` forms some proxies write.
+/// One `X-Forwarded-For` entry: a bare address, or the `ip:port`, `[ipv6]`
+/// and `[ipv6]:port` forms some proxies write.
 fn parse_forwarded_address(entry: &[u8]) -> Option<IpAddr> {
     let entry = std::str::from_utf8(entry).ok()?;
-    let address = entry
-        .parse::<IpAddr>()
-        .or_else(|_| entry.parse::<SocketAddr>().map(|socket| socket.ip()))
-        .ok()?;
+    if let Ok(socket) = entry.parse::<SocketAddr>() {
+        return Some(socket.ip().to_canonical());
+    }
+    let in_brackets = entry
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    let address: IpAddr = match in_brackets {
+        Some(ipv6) => ipv6.parse::<Ipv6Addr>().ok()?.into(),
+        None => entry.parse().ok()?,
+    };
     Some(address.to_canonical())
 }
 
@@ -258,6 +264,8 @@ mod tests {
         for (sent, expected) in [
             (&b"203.0.113.2:51234"[..], "203.0.113.2"),
             (b"[2001:db8::7]:443, 10.0.0.5", "2001:db8::7"),
+            (b"[2001:db8::7], 10.0.0.5", "2001:db8::7"),
+            (b"[203.0.113.2], 10.0.0.5", "10.1.2.3"),
             (b"203.0.113.2, ,", "203.0.113.2"),
         ] {
             assert_eq!(client("10.1.2.3", "10.0.0.0/8", &[sent]), ip(expected));

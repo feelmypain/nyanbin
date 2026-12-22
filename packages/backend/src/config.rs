@@ -1,11 +1,14 @@
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv4Net};
 use ring::hmac;
 use std::{
     env, fmt::Display, net::SocketAddr, ops::RangeInclusive, path::PathBuf, str::FromStr,
     time::Duration,
 };
 
-use crate::rate_limit::{Limit, Operation, RateLimits};
+use crate::{
+    rate_limit::{Limit, Operation, RateLimits},
+    store::stored_footprint,
+};
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const NOTE_ID_LENGTH: usize = 32;
@@ -194,6 +197,32 @@ impl Config {
             .div_ceil(3)
             .saturating_add(4096)
     }
+
+    /// Settings that are allowed but keep clients from storing the largest
+    /// envelope this instance offers them.
+    pub fn warnings(&self) -> Vec<String> {
+        size_warnings(
+            self.max_envelope_bytes as u64,
+            self.bucket_bytes_per_hour,
+            self.storage_budget_bytes,
+        )
+    }
+}
+
+fn size_warnings(envelope: u64, quota: u64, budget: u64) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if quota != 0 && quota < envelope {
+        warnings.push(format!(
+            "NYANBIN_BUCKET_BYTES_PER_HOUR ({quota}) is too small for one envelope of NYANBIN_MAX_ENVELOPE_BYTES ({envelope}), so no client can ever store one; raise it to at least {envelope}, or lower NYANBIN_MAX_ENVELOPE_BYTES"
+        ));
+    }
+    let stored = stored_footprint((envelope * 4).div_ceil(3));
+    if budget != 0 && budget < stored {
+        warnings.push(format!(
+            "NYANBIN_STORAGE_BUDGET_BYTES ({budget}) is too small for one envelope of NYANBIN_MAX_ENVELOPE_BYTES ({envelope}), which takes {stored} bytes in Valkey; raise it to at least {stored}, or lower NYANBIN_MAX_ENVELOPE_BYTES"
+        ));
+    }
+    warnings
 }
 
 fn rate_limits() -> Result<RateLimits, String> {
@@ -248,8 +277,9 @@ fn parse_cors(value: &str) -> Result<CorsPolicy, String> {
     for entry in entries {
         let parsed = url::Url::parse(entry)
             .map_err(|_| format!("invalid origin in NYANBIN_CORS_ORIGINS: {entry}"))?;
+        // A `*` in a host would never match: origins are compared as text.
         let valid = matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some()
+            && parsed.host_str().is_some_and(|host| !host.contains('*'))
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && parsed.query().is_none()
@@ -351,18 +381,31 @@ fn safe_optional_url(name: &str) -> Result<String, String> {
 }
 
 fn parse_cidrs(value: &str) -> Result<Vec<IpNet>, String> {
-    value
-        .split(',')
-        .filter(|part| !part.trim().is_empty())
+    let parts = value.split(',').map(str::trim);
+    parts
+        .filter(|part| !part.is_empty())
         .map(|part| {
-            part.trim().parse().map_err(|_| {
-                format!(
-                    "invalid CIDR in NYANBIN_TRUSTED_PROXY_CIDRS: {}",
-                    part.trim()
-                )
-            })
+            let network = part.parse().map(canonical_network);
+            network.map_err(|_| format!("invalid CIDR in NYANBIN_TRUSTED_PROXY_CIDRS: {part}"))
         })
         .collect()
+}
+
+/// Addresses are compared in their IPv4 form where they have one, so a
+/// network of IPv4-mapped addresses becomes the IPv4 network inside it.
+fn canonical_network(network: IpNet) -> IpNet {
+    let IpNet::V6(mapped) = network else {
+        return network;
+    };
+    let address = mapped.addr().to_ipv4_mapped();
+    let bits = mapped.prefix_len().checked_sub(96);
+    let inside = address
+        .zip(bits)
+        .map(|(address, bits)| Ipv4Net::new(address, bits));
+    match inside {
+        Some(Ok(network)) => network.into(),
+        _ => network,
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +454,38 @@ mod tests {
     }
 
     #[test]
+    fn mapped_proxy_networks_become_ipv4_networks() {
+        for (written, meant) in [
+            ("::ffff:127.0.0.0/104", "127.0.0.0/8"),
+            ("::ffff:172.18.0.1/128", "172.18.0.1/32"),
+            ("::ffff:0:0/96", "0.0.0.0/0"),
+            // Wider than the mapped range, or outside it.
+            ("::ffff:0:0/95", "::ffff:0:0/95"),
+            ("2001:db8::/104", "2001:db8::/104"),
+        ] {
+            let meant: IpNet = meant.parse().unwrap();
+            assert_eq!(parse_cidrs(written).unwrap(), [meant], "{written}");
+        }
+    }
+
+    #[test]
+    fn warns_when_the_largest_envelope_can_never_be_stored() {
+        let warned = |quota, budget| size_warnings(1 << 20, quota, budget);
+        assert!(warned(0, 0).is_empty(), "both are off");
+        assert!(warned(1 << 20, 128 << 20).is_empty());
+        let quota = warned((1 << 20) - 1, 0);
+        assert_eq!(quota.len(), 1);
+        assert!(quota[0].contains("NYANBIN_BUCKET_BYTES_PER_HOUR"));
+        // An envelope takes a third more than its size, plus overhead.
+        let least = stored_footprint(1_398_102);
+        assert!(warned(0, least).is_empty());
+        let budget = warned(0, least - 1);
+        assert_eq!(budget.len(), 1);
+        assert!(budget[0].contains("NYANBIN_STORAGE_BUDGET_BYTES"));
+        assert!(budget[0].contains(&least.to_string()));
+    }
+
+    #[test]
     fn cors_default_is_off() {
         assert_eq!(parse_cors("").unwrap(), CorsPolicy::Off);
         assert_eq!(parse_cors("  ").unwrap(), CorsPolicy::Off);
@@ -435,6 +510,8 @@ mod tests {
         assert!(parse_cors("https://a.example/").is_err());
         assert!(parse_cors("ftp://a.example").is_err());
         assert!(parse_cors("https://user:pw@a.example").is_err());
+        assert!(parse_cors("https://*.a.example").is_err());
+        assert!(parse_cors("https://%2A.a.example").is_err());
     }
 
     #[test]

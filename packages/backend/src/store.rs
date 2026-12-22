@@ -357,7 +357,7 @@ const NOTE_OVERHEAD_BYTES: u64 = 1024;
 /// allocator's size class, plus the fixed per-note cost. The storage budget
 /// and the ledger count this, so the budget tracks memory rather than the
 /// decoded size, which undercounts by half for typical notes.
-fn stored_footprint(envelope_chars: u64) -> u64 {
+pub fn stored_footprint(envelope_chars: u64) -> u64 {
     // String header and terminator, rounded up.
     allocation_size(envelope_chars + 16) + NOTE_OVERHEAD_BYTES
 }

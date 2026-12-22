@@ -60,6 +60,9 @@ async fn run() -> Result<(), String> {
         .ping()
         .await
         .map_err(|_| "Valkey readiness check failed".to_string())?;
+    for warning in config.warnings() {
+        eprintln!("warning: {warning}");
+    }
     warn_on_memory_headroom(&config, &store).await;
     let frontend = load_frontend(&config)?;
     let body_limit = config.http_body_limit();

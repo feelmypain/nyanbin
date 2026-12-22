@@ -1,12 +1,9 @@
 import { encodeBase64Url, freeFilename, portableFilename, validateMimeType, type PrivateFile } from 'nyanbin/shared'
 
-/** Attachments that cannot be read. `key` is the message about them: not taken in at all, or no longer readable. */
+/** Attachments that cannot be read. */
 export class FileProblem extends Error {
-	constructor(
-		readonly files: readonly File[],
-		readonly key: 'create.errors.file_refused' | 'create.errors.file_unreadable'
-	) {
-		super(key)
+	constructor(readonly files: readonly File[]) {
+		super('an attachment cannot be read')
 	}
 }
 
@@ -53,6 +50,6 @@ export async function readFile(file: File): Promise<PrivateFile> {
 		const bytes = new Uint8Array(await file.arrayBuffer())
 		return { name: file.name, type: mimeType(file), size: bytes.length, data: encodeBase64Url(bytes) }
 	} catch {
-		throw new FileProblem([file], 'create.errors.file_unreadable')
+		throw new FileProblem([file])
 	}
 }

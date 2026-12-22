@@ -38,5 +38,5 @@ test('a file is read whole, and one that cannot be is named', async () => {
   expect(await readFile(file('a.txt', 'text/plain', 'cat'))).toEqual({ name: 'a.txt', type: 'text/plain', size: 3, data: 'Y2F0' })
   const gone = Object.assign(file('gone.txt'), { arrayBuffer: () => Promise.reject(new DOMException('Gone', 'NotReadableError')) })
   await expect(readFile(gone)).rejects.toBeInstanceOf(FileProblem)
-  await expect(readFile(gone)).rejects.toMatchObject({ files: [gone], key: 'create.errors.file_unreadable' })
+  await expect(readFile(gone)).rejects.toMatchObject({ files: [gone] })
 })

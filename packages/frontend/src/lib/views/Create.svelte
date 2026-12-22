@@ -107,7 +107,7 @@
 			detach(taken[index])
 			refused.push(file)
 		}
-		if (refused.length > 0 && composer.state === 'editing') composer = { state: 'editing', problem: new FileProblem(refused, 'create.errors.file_refused') }
+		if (refused.length > 0 && composer.state === 'editing') composer = { state: 'editing', problem: new FileProblem(refused) }
 	}
 
 	function paste(event: ClipboardEvent) {
@@ -185,7 +185,11 @@
 			const { code = '', status = 0 } = problem
 			return $t(EXPLANATIONS[code] ?? EXPLANATIONS[status] ?? 'create.errors.failed', { retry: $retryHint(problem) })
 		}
-		return $t(problem.key, problem instanceof FileProblem ? { name: problem.files.map(({ name }) => escapeTerminalLine(name)).join(', ') } : {})
+		if (problem instanceof FileProblem) {
+			const attached = problem.files.some((file) => draft.files.includes(file))
+			return $t(attached ? 'create.errors.file_unreadable' : 'create.errors.file_refused', { name: problem.files.map(({ name }) => escapeTerminalLine(name)).join(', ') })
+		}
+		return $t(problem.key)
 	}
 </script>
 <svelte:document onpaste={paste} ondragover={drag} ondrop={drag}/>

@@ -38,6 +38,24 @@ test('what cannot be read is left out at once, and named', async ({ page }) => {
   await expect(page.getByTestId('create-result')).toBeVisible()
 })
 
+test('a folder that is found out while the note is being created is left out as well', async ({ page }) => {
+  await page.addInitScript(() => {
+    // Fails only once the page is told to.
+    const until = (event: string) =>
+      new Promise<never>((_, reject) => addEventListener(event, () => reject(new DOMException('Gone', 'NotFoundError'))))
+    Blob.prototype.stream = () => new ReadableStream({ start: () => until('looked') })
+    Blob.prototype.arrayBuffer = () => until('read')
+  })
+  await page.goto('/')
+  await page.getByTestId('text-field').fill('With a folder.')
+  await page.getByTestId('file-upload').setInputFiles([text('folder')])
+  await page.getByTestId('create-button').click()
+  await page.evaluate(() => dispatchEvent(new Event('looked')))
+  await expect(page.getByTestId('attachment-list')).toHaveCount(0)
+  await page.evaluate(() => dispatchEvent(new Event('read')))
+  await expect(page.getByRole('alert')).toContainText('left out: folder.')
+})
+
 test('a file gets a name that every system takes', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('file-upload').setInputFiles([text('.env'), text('aux.txt')])

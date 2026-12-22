@@ -22,10 +22,14 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, ready},
+    time::Duration,
 };
+use tokio::time::Instant;
 
-use crate::stream::Patience;
+use crate::{rate_limit::SLOWEST_UPLOAD, stream::Patience};
 
+/// How long a client may pause while it sends a body.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// The most that is read of a body only to throw it away. The largest upload
 /// that any setting allows, 16 MiB in base64, fits.
 const MOST_DISCARDED: u64 = 24 << 20;
@@ -73,11 +77,14 @@ impl RequestBody {
     /// Reads what is left and throws it away. True when that leaves the
     /// connection ready for another request.
     async fn discard_rest(&mut self) -> bool {
+        let start = Instant::now();
         let mut discarded = 0;
         // The hint is what a client that announced a length has yet to send,
-        // so a body that is too long costs nothing.
+        // so a body that is too long costs nothing. A client that was refused
+        // cannot hold on to its connection by sending a byte now and then.
         while self.progress == Progress::Unread
             && discarded + self.body.size_hint().lower() <= MOST_DISCARDED
+            && start.elapsed() < LONGEST_PAUSE + Duration::from_secs(discarded / SLOWEST_UPLOAD)
         {
             if let Some(Ok(piece)) = poll_fn(|context| self.poll_piece(context)).await {
                 discarded += piece.data_ref().map_or(0, |data| data.len() as u64);
@@ -130,7 +137,7 @@ pub async fn finish_request(request: Request, next: Next) -> Response {
     let body = Arc::new(Mutex::new(RequestBody {
         body,
         progress,
-        patience: Patience::default(),
+        patience: Patience::new(LONGEST_PAUSE),
     }));
     let request = Request::from_parts(head, Body::new(Shared(body.clone())));
     let mut response = next.run(request).await;
@@ -160,7 +167,7 @@ mod tests {
     };
     use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::time::Instant;
+    use tokio::time::{Sleep, sleep};
     use tower_service::Service as _;
 
     use crate::error::ApiError;
@@ -173,13 +180,22 @@ mod tests {
         announced: bool,
         stalls: bool,
         read: Arc<AtomicUsize>,
+        /// Time before each piece, and what is left of it.
+        pace: Duration,
+        next: Option<Pin<Box<Sleep>>>,
     }
 
     impl HttpBody for Upload {
         type Data = Bytes;
         type Error = BoxError;
 
-        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Piece> {
+        fn poll_frame(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Piece> {
+            if !self.pace.is_zero() {
+                let pace = self.pace;
+                let next = self.next.get_or_insert_with(|| Box::pin(sleep(pace)));
+                ready!(next.as_mut().poll(context));
+                self.next = None;
+            }
             match self.pieces.pop() {
                 Some(piece) => {
                     self.read.fetch_add(1, Ordering::Relaxed);
@@ -212,6 +228,8 @@ mod tests {
             announced: true,
             stalls: false,
             read: Arc::default(),
+            pace: Duration::ZERO,
+            next: None,
         }
     }
 
@@ -297,5 +315,25 @@ mod tests {
         assert_eq!(start.elapsed().as_secs(), 60);
         let error: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(error["code"], "invalid_request");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_client_is_waited_for_only_while_it_gets_on() {
+        let start = Instant::now();
+        let trickle = Upload {
+            pace: Duration::from_secs(2),
+            ..upload(vec!["1".into(); 1000])
+        };
+        let (outcome, _) = send("/refuse", &[], trickle).await;
+        assert_eq!(outcome, refused(true, 15));
+        assert_eq!(start.elapsed(), LONGEST_PAUSE);
+
+        let slow = Upload {
+            pace: Duration::from_secs(4),
+            ..upload(vec![MEBIBYTE.slice(..32_000); 50])
+        };
+        let (outcome, _) = send("/refuse", &[], slow).await;
+        assert_eq!(outcome, refused(false, 50));
+        assert!(start.elapsed().as_secs() > 200);
     }
 }

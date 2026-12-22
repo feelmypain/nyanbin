@@ -12,11 +12,11 @@ use tokio::{
     time::{Sleep, sleep},
 };
 
-/// How long a client may leave the server waiting for more of a request
-/// body, or for room to send more of an answer.
-const LONGEST_STALL: Duration = Duration::from_secs(30);
+/// How long a client may stop reading its answer. If that is a note that was
+/// revealed for the last time, it exists nowhere else.
+const LONGEST_STALL: Duration = Duration::from_secs(60);
 
-/// The client did not move anything for `LONGEST_STALL`.
+/// The client did not move anything for too long.
 #[derive(Debug)]
 pub struct Stalled;
 
@@ -29,13 +29,17 @@ impl fmt::Display for Stalled {
 impl Error for Stalled {}
 
 /// Times how long something stands still.
-#[derive(Default)]
 pub struct Patience {
+    limit: Duration,
     /// Runs while it does.
     ends: Option<Pin<Box<Sleep>>>,
 }
 
 impl Patience {
+    pub fn new(limit: Duration) -> Self {
+        Self { limit, ends: None }
+    }
+
     /// Passes progress on, and turns a wait that took too long into an error.
     pub fn watch<T>(
         &mut self,
@@ -46,9 +50,7 @@ impl Patience {
             self.ends = None;
             return Poll::Ready(Ok(progress));
         }
-        let ends = self
-            .ends
-            .get_or_insert_with(|| Box::pin(sleep(LONGEST_STALL)));
+        let ends = self.ends.get_or_insert_with(|| Box::pin(sleep(self.limit)));
         ends.as_mut().poll(context).map(|()| Err(Stalled))
     }
 }
@@ -64,7 +66,7 @@ impl<S> ClientStream<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
-            patience: Patience::default(),
+            patience: Patience::new(LONGEST_STALL),
         }
     }
 

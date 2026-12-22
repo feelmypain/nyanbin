@@ -135,8 +135,8 @@ pub struct Upload {
     pub seconds: u64,
 }
 
-/// The slowest upload a reservation waits for, in bytes per second.
-const SLOWEST_UPLOAD: u64 = 8_000;
+/// The slowest upload that the server waits for, in bytes per second.
+pub const SLOWEST_UPLOAD: u64 = 8_000;
 
 impl Upload {
     async fn of(request: &mut Request, config: &Config) -> Option<Self> {

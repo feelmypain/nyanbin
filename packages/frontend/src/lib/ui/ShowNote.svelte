@@ -1,15 +1,14 @@
 <script lang="ts">
 	import { decodeBase64Url, type PrivateFile, type PrivatePayload } from 'nyanbin/shared'
 	import { locale, t } from '$lib/i18n'
-	import { copy, focus, formatBytes, safeFilename } from '$lib/utils'
+	import { focus, formatBytes, safeFilename } from '$lib/utils'
 	import Button from './Button.svelte'
+	import CopyButton from './CopyButton.svelte'
 	import FilePreview, { canPreview } from './FilePreview.svelte'
 	import MarkdownView from './MarkdownView.svelte'
 	import SourceView from './SourceView.svelte'
 	interface Props { payload: PrivatePayload; last: boolean }
 	let { payload, last }: Props = $props()
-	/** How the last attempt to copy the text went. */
-	let copying = $state<'idle' | 'copied' | 'failed'>('idle')
 	/** Which attachment is shown in the page. */
 	let previewed = $state<number>()
 
@@ -35,8 +34,7 @@
 			{#if payload.format === 'markdown'}<MarkdownView text={payload.text}/>
 			{:else if payload.format === 'source'}<SourceView text={payload.text}/>
 			{:else}<pre class="plain" dir="auto">{payload.text}</pre>{/if}
-			<Button type="button" onclick={async () => { copying = (await copy(payload.text)) ? 'copied' : 'failed' }}>{copying === 'copied' ? $t('result.copied') : $t('show.copy_text')}</Button>
-			{#if copying === 'failed'}<p class="notice error copy-error" role="alert">{$t('show.copy_failed')}</p>{/if}
+			<CopyButton text={payload.text} label={$t('show.copy_text')} failure={$t('show.copy_failed')}/>
 		</div>
 	{/if}
 	{#if payload.files.length}
@@ -58,4 +56,4 @@
 		</section>
 	{/if}
 </section>
-<style>.heading { display: flex; justify-content: space-between; gap: var(--space-4); align-items: center; margin-bottom: var(--space-5); } .heading h1 { margin-top: var(--space-3); } .heading :global(.eyebrow) { border-color: var(--success); background: var(--success-surface); color: var(--success); } .cat { color: var(--accent-600); font: 700 var(--text-lg)/1 var(--font-mono); } .notice.warning { margin-bottom: var(--space-5); } .content, .files { padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-panel); } .content > :global(pre) { margin-bottom: var(--space-4); } .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; } .copy-error { margin-top: var(--space-3); } .files { margin-top: var(--space-5); } .files h2 { margin-bottom: var(--space-3); } ul { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; } li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); } .meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; } .meta strong { display: block; overflow-wrap: anywhere; } .meta small { color: var(--ink-muted); } .actions { display: flex; gap: var(--space-2); } @media (max-width: 35rem) { li { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; } .actions :global(button) { flex: 1; } }</style>
+<style>.heading { display: flex; justify-content: space-between; gap: var(--space-4); align-items: center; margin-bottom: var(--space-5); } .heading h1 { margin-top: var(--space-3); } .heading :global(.eyebrow) { border-color: var(--success); background: var(--success-surface); color: var(--success); } .cat { color: var(--accent-600); font: 700 var(--text-lg)/1 var(--font-mono); } .notice.warning { margin-bottom: var(--space-5); } .content, .files { padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-panel); } .content > :global(pre) { margin-bottom: var(--space-4); } .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; } .files { margin-top: var(--space-5); } .files h2 { margin-bottom: var(--space-3); } ul { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; } li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); } .meta { display: flex; align-items: center; gap: var(--space-2); min-width: 0; } .meta strong { display: block; overflow-wrap: anywhere; } .meta small { color: var(--ink-muted); } .actions { display: flex; gap: var(--space-2); } @media (max-width: 35rem) { li { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; } .actions :global(button) { flex: 1; } }</style>

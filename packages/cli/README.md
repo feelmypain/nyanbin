@@ -21,25 +21,35 @@ Node.js 22 or newer is required. The default server is the official instance at 
 ```sh
 nyanbin create text 'hello'
 nyanbin create text '# hello' --format markdown --expires 1h --max-reads 3
+nyanbin create text 'read me often' --max-reads unlimited
+nyanbin create text - < notes.md
+nyanbin create text -- '- a text that starts with a dash'
 nyanbin create text 'attached' --file photo.png --file notes.txt
 nyanbin create file report.pdf photo.png --expires 7d
 printf '%s' 'correct horse' | nyanbin create text 'secret' --password-stdin
 nyanbin create text 'secret' --password 'correct horse'
 ```
 
-Durations are positive seconds, or use `s`, `m`, `h`, or `d`. The server normalizes the requested lifetime during reservation. Its returned absolute lifecycle is authenticated by the encrypted envelope.
-`--password` and `--password-stdin` are mutually exclusive. Standard input is read only when `--password-stdin` is present, and the command waits for EOF rather than guessing whether input will arrive. One final LF, CRLF, or CR line ending is removed, and so is one leading UTF-8 byte order mark, which Windows PowerShell 5.1 adds to text it pipes; every other character, including spaces, tabs, earlier line endings, and Unicode, is part of the password. An empty result is rejected. Do not type `--password-stdin` at an interactive terminal; pipe it from a secret source.
+Durations are positive seconds, or use `s`, `m`, `h`, or `d`. The server normalizes the requested lifetime during reservation. Its returned absolute lifecycle is authenticated by the encrypted envelope. `--max-reads` takes a number, or `0` or `unlimited` for a note that ends only when it expires; without it, the server's default applies.
 
-Attachments are opened without following symbolic links, then checked and read through that same file descriptor. Windows cannot open a file that way, so there the path is checked first: links and anything but a regular file are refused, and the file that was opened must have the same volume and file ID as the path that was checked. Portable attachment names may contain ordinary Unicode but not path separators, controls, bidirectional formatting controls, Windows device names or colon syntax, or leading/trailing dots and spaces.
+Quote a text that contains spaces: no command accepts more arguments than it needs. `create text -` reads the text from standard input, exactly as it arrives. A text that starts with a dash needs `--` before it.
 
-Successful creation prints two stable lines:
+`--password` and `--password-stdin` are mutually exclusive. Standard input is read only for `--password-stdin` and for `create text -`, which cannot be combined, and the command waits for EOF rather than guessing whether input will arrive. From a password, one final LF, CRLF, or CR line ending is removed, and so is one leading UTF-8 byte order mark, which Windows PowerShell 5.1 adds to text it pipes; every other character, including spaces, tabs, earlier line endings, and Unicode, is part of the password. The web app's password field cannot enter a line ending, so `create` warns about a password that has one inside. An empty result is rejected. Do not type `--password-stdin` at an interactive terminal; pipe it from a secret source.
+
+Standard input must be UTF-8; anything else is refused before anything is sent. On Windows, the shell decides how it encodes what it pipes. In cmd.exe, run `chcp 65001` first. Windows PowerShell 5.1 replaces every character outside ASCII with `?`, which Nyanbin cannot notice; set `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` first.
+
+Attachments are opened without following symbolic links, then checked and read through that same file descriptor. Windows cannot open a file that way, so there the path is checked first: links and anything but a regular file are refused, and the file that was opened must have the same volume and file ID as the path that was checked. Portable attachment names may contain ordinary Unicode but not path separators, controls, bidirectional formatting controls, Windows device names or colon syntax, or leading/trailing dots and spaces; the error names the file and the rule it breaks. A second file with the same name is attached under a numbered one, such as `report-2.txt`. A note over the server's size limit is refused before any of its files is read, and the error names its largest part.
+
+Successful creation prints two stable lines on standard output:
 
 ```text
 Note: https://self-hosted.example/note/0123456789abcdefghijklmnopqrstuv#base64url-secret
 Delete token: base64url-creator-capability
 ```
 
-The fragment contains the random 32-byte link secret and is never sent to the server. A password-protected note prints a bare URL with no fragment: the password alone derives its key. Store the delete token separately; it cannot be recovered and is not part of the shared note URL.
+The fragment contains the random 32-byte link secret and is never sent to the server. A password-protected note prints a bare URL with no fragment: the password alone derives its key. Store the delete token separately; it cannot be recovered and is not part of the shared note URL. On standard error, `create` then says when the note expires and how often it can be revealed.
+
+The link exists nowhere else, so `create` prints both lines whenever the note may exist. If the server's confirmation gets lost, it asks the server once whether the note is there. If that stays unknown, or if you press Ctrl-C while the server stores the note, the error follows the two lines and the exit status is 1. If standard output cannot be written, both lines go to standard error, again with exit status 1.
 
 ## Reveal and delete
 
@@ -48,25 +58,34 @@ nyanbin open 'https://self-hosted.example/note/ID#SECRET'
 printf '%s' 'correct horse' | nyanbin open 'https://self-hosted.example/note/ID' --password-stdin --all
 nyanbin open 'https://self-hosted.example/note/ID' --password 'correct horse' --all
 nyanbin open 'https://self-hosted.example/note/ID#SECRET' --raw
+nyanbin open 'https://self-hosted.example/s/123456' --password 'correct horse'
 nyanbin delete 'https://self-hosted.example/note/ID#SECRET' --delete-token 'TOKEN'
 ```
 
-Reveal is an explicit consuming action. Before it, `open` asks the passive info endpoint, which consumes nothing, and refuses a password-protected note when no password was given. A wrong password or a damaged link is only found out after the server has consumed the read, because it consumes atomically before local decryption; the error then says so. A password passed for a note that only needs its link secret does no harm: the note still opens. The password is the only key of a password-protected note; links created by v1.4.0 needed both the link secret and the password, and still open with both. When the server is rate limiting, the error says how long to wait.
+`open` and `delete` take note links and the short links of the web app. A query string that a chat or mail program added to a link is ignored.
 
-By default, decrypted note text is terminal-safe: terminal and bidirectional control characters are printed as visible escapes. `--raw` writes note text verbatim with no added final newline and should be used only when the destination is trusted (for example, a pipe to a file). Only note text goes to standard output. `Saved:` lines and every other status message go to standard error, so `nyanbin open URL --raw --all > note.txt` captures the text alone.
+Reveal is an explicit consuming action. Before it, `open` asks the passive info endpoint, which consumes nothing, and refuses a password-protected note when no password was given, and any other note when its link has no secret. A wrong password or a damaged link is only found out after the server has consumed the read, because it consumes atomically before local decryption; the error then says so. If the answer to the reveal gets lost, or if you press Ctrl-C while it arrives, the error says that the read may have been used. A password passed for a note that only needs its link secret does no harm: the note still opens. The password is the only key of a password-protected note; links created by v1.4.0 needed both the link secret and the password, and still open with both. When the server is rate limiting, the error says how long to wait.
 
-Without `--all`, `open` asks which attachments to save, drawing the question on standard error, but only when standard input and standard error are both terminals. Otherwise, as in a script or a pipeline, it saves every attachment just as `--all` does and says so. Attachment files are created with exclusive, no-follow semantics. Existing files and symbolic links are never overwritten; collisions receive a numbered name. On Windows any existing entry, a junction included, counts as taken, and a name with characters Windows refuses (`"`, `*`, `<`, `>`, `?`, `|`) is saved with `_` in their place. A file that cannot be saved does not stop the others: each failure is reported, and the command exits with a non-zero status.
+By default, decrypted note text is terminal-safe: terminal and bidirectional control characters are printed as visible escapes, except for tabs and line endings. `--raw` writes note text verbatim with no added final newline and should be used only when the destination is trusted (for example, a pipe to a file). Only note text goes to standard output. `Saved:` lines and every other status message go to standard error, so `nyanbin open URL --raw --all > note.txt` captures the text alone. A reader that stops early, as in `nyanbin open URL | head`, is no error. If standard output cannot be written for another reason, the text goes to standard error and the exit status is 1. The attachments are saved in both cases.
+
+Without `--all`, `open` asks which attachments to save, drawing the question on standard error, but only when standard input and standard error are both terminals. Otherwise, as in a script or a pipeline, it saves every attachment just as `--all` does and says so. The note is already revealed at that point, so leaving the question with Ctrl-C or Ctrl-D saves every attachment too; choosing none is no error. Attachment files are created with exclusive, no-follow semantics. Existing files and symbolic links are never overwritten; collisions receive a numbered name. On Windows any existing entry, a junction included, counts as taken, and a name with characters Windows refuses (`"`, `*`, `<`, `>`, `?`, `|`) is saved with `_` in their place. A file that cannot be saved in the current directory goes to a new directory under the system's temporary directory, and its `Saved:` line says where. If that fails too, the other files are still saved, the failure is reported, and the exit status is 1. A file that was written only in part is removed.
+
+A request fails when the server is silent for 120 seconds, not when a transfer takes long. `fetch` does not report the progress of an upload, so an upload is given its time in advance, counted at 64 kbit/s.
 
 ## Shared API
 
-Browser and Node consumers can import `nyanbin/shared`, `nyanbin/shared/api`, or `nyanbin/shared/protocol`. The exported `API` client calls the origin that served the page; anywhere else, including Node, build one with `createAPI({ server: 'https://self-hosted.example' })`. The v1 flow is:
+Browser and Node consumers can import `nyanbin/shared`, `nyanbin/shared/api`, or `nyanbin/shared/protocol`. The package contains ES modules only; `require()` can load them from Node.js 22.12 on. The exported `API` client calls the origin that served the page; anywhere else, including Node, build one with `createAPI({ server: 'https://self-hosted.example' })`, or its requests fail with `INVALID_LINK`. `createAPI` also takes `timeoutMs`, the longest silence of the server rather than the length of a request, and `signal`, which ends the client's requests.
 
-1. `API.reserve({ expiresIn, maxReads? })` returns `{ id, deleteToken, lifecycle }`.
-2. `encryptPayload` authenticates protocol, id, and the exact reserved lifecycle.
+`sealNote(payload, { expiresIn, maxReads?, password? }, api)` creates a note in one call and returns `{ id, url, deleteToken, lifecycle, passwordProtected }`. It throws an `UnconfirmedNoteError` when nobody can say whether the server stored the note; the error carries the same details in `note`. The v1 flow behind it is:
+
+1. `API.reserve({ expiresIn, maxReads? })` returns `{ id, deleteToken, lifecycle }`. `maxReads: 0` asks for a note without a read limit.
+2. `encryptPayload` authenticates protocol, id, and the exact reserved lifecycle. It keys a note by its password alone if there is one, and then does not use `secret`.
 3. Hash the delete token with `hashDeleteToken`, then `API.commit(id, request)`.
 4. `API.info(id)` is passive; `API.reveal(id)` consumes atomically.
 5. `decryptPayload` validates and authenticates the closed v1 envelope.
 6. `API.deleteNote(id, deleteToken)` sends the capability in a JSON body, never a query string.
+
+A failed request throws a `NyanbinError`. Its `uncertain` is true when the request may have taken effect all the same, because the answer got lost or could not be read.
 
 `parseEnvelopeHeader` checks a whole envelope as `parseEnvelope` does, with the same errors, but decodes only its 73-byte header; `validateBase64Url` checks canonical base64url and returns the decoded length without decoding.
 

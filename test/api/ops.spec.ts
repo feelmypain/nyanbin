@@ -204,14 +204,17 @@ test('the operator tool shows how full the budget is and repairs the ledger', as
   const stats = await admin('stats')
   expect(stats).toContain(`storage_bytes=${occupiedBytes}\nstorage_budget_bytes=${STORAGE_BUDGET}\n`)
   expect(stats).toMatch(/^storage_used_percent=9[89]$/m)
-  expect(stats).toMatch(/^storage_measured=true$/m)
 
-  // One note the ledger has lost, and one entry whose note was deleted by hand.
+  // One note the ledger has lost, one entry whose note was deleted by hand, and no mark that
+  // says all notes were measured.
   const stray = 'n'.repeat(32)
   await valkeyCli('ZREM', `${PREFIX}:meter:expiry`, committed[0].id)
   await valkeyCli('ZADD', `${PREFIX}:meter:expiry`, String(Date.now() + 3_600_000), stray)
   await valkeyCli('HSET', `${PREFIX}:meter:sizes`, stray, '5000')
+  await valkeyCli('DEL', `${PREFIX}:meter:measured`)
+  expect(await admin('stats')).toMatch(/^storage_measured=false$/m)
   expect((await admin('resync')).trim()).toBe(`storage bytes=${occupiedBytes} notes=${committed.length}`)
+  expect(await admin('stats')).toMatch(/^storage_measured=true$/m)
 })
 
 test('writes_off switch disables reserve and recovers when cleared', async () => {
@@ -331,12 +334,15 @@ test('a blocked client is refused for as long as the block lasts, and counted fo
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expiresIn: 3600 }),
     })
-  await valkeyCli('SET', `${PREFIX}:block:${bucket}`, '1', 'EX', '300')
+  // Half a second over a whole number, which the answer has to round up.
+  await valkeyCli('SET', `${PREFIX}:block:${bucket}`, '1', 'PX', '299499')
   try {
     const refused = await reserve()
     const retryAfter = Number(refused.headers.get('retry-after'))
     expect(retryAfter).toBeGreaterThan(290)
     expect(retryAfter).toBeLessThanOrEqual(300)
+    // A client that waits as long as it is told finds the block gone.
+    expect(await valkeyNumber('PTTL', `${PREFIX}:block:${bucket}`)).toBeLessThanOrEqual(retryAfter * 1000)
     await expectErrorBody(refused, 429, 'rate_limited')
     const hour = Math.floor(Date.now() / 3_600_000)
     const rejected = await Promise.all(
@@ -347,4 +353,38 @@ test('a blocked client is refused for as long as the block lasts, and counted fo
     await valkeyCli('DEL', `${PREFIX}:block:${bucket}`)
   }
   expect((await reserve()).status).toBe(201)
+})
+
+test('the operator tool leads from a flood to the client behind it', async () => {
+  const info = () => fetch(`${PRESSURE_SERVER}/api/notes/${'n'.repeat(32)}`)
+  let bucket = ''
+  const busiest = async () => {
+    await info()
+    const [, clients = ''] = (await admin('stats')).split('\nbusiest_buckets:\n')
+    bucket = /^ {2}info ([0-9a-f]{32})=\d+$/m.exec(clients)?.[1] ?? ''
+    return bucket
+  }
+  // Polled, because the window can end between the request and the look at its counter.
+  await expect.poll(busiest).toMatch(/./)
+
+  // The table of refusals is full. Whoever is refused next replaces the lowest entry and comes
+  // out above it, or a client that arrives late would never show up. Two tables, in case the
+  // hour ends meanwhile.
+  const hour = Math.floor(Date.now() / 3_600_000)
+  const tables = [hour, hour + 1].map((at) => `${PREFIX}:rej:info:${at}`)
+  for (const [half, table] of tables.entries()) {
+    const crowd = Array.from({ length: 1024 }, (_, client) => ['5', `${half}-${client}`])
+    await valkeyCli('ZADD', table, ...crowd.flat())
+  }
+  expect((await admin('block', bucket)).trim()).toBe(`block ${bucket}=on ttl=3600`)
+  try {
+    await expectErrorBody(await info(), 429, 'rate_limited')
+    const [refused] = (await admin('stats')).split('\nbusiest_buckets:\n')
+    expect(refused).toMatch(new RegExp(`^ {2}info ${bucket}=6$`, 'm'))
+    expect(await Promise.all(tables.map((table) => valkeyNumber('ZCARD', table)))).toEqual([1024, 1024])
+  } finally {
+    await admin('unblock', bucket)
+    await valkeyCli('DEL', ...tables)
+  }
+  await expectErrorBody(await info(), 404, 'note_not_found')
 })

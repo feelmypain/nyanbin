@@ -26,7 +26,7 @@ test.describe('languages', () => {
       }
     }
     expect(titles.size).toBe(Object.keys(LANGUAGES).length)
-    await page.reload()
+    await page.goto('/')
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-TW')
   })
 
@@ -69,7 +69,7 @@ test('a color theme applies at once and is kept', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('contentinfo').getByRole('combobox').selectOption('red')
   await expect(page.getByRole('heading', { level: 1 })).toContainText('red')
-  await page.reload()
+  await page.goto('/')
   await expect(page.locator('html')).toHaveAttribute('theme', 'red')
   await expect(page.getByRole('contentinfo').getByRole('combobox')).toHaveValue('red')
 })

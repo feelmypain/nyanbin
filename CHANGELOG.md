@@ -48,10 +48,11 @@ All notable changes to Nyanbin are documented here. The format follows [Keep a C
 - Web: Markdown shows a code fence that is written on one line, which it used to hide. A closing fence with text behind it no longer ends the block, a fence of four backticks can hold one of three, and `- - -` and `* * *` are rules instead of list items.
 - Web: every outcome is announced to screen readers and takes the focus. The text formats can be chosen with the arrow keys, and Firefox no longer shows SvelteKit's hidden page announcement.
 - Web: the theme menu and the footer stay inside the window at every width.
-- CLI: `create` lost the link of a stored note when Ctrl-C or `SIGTERM` ended the upload. It now prints the link and the delete token whenever the note may exist.
+- CLI: `create` lost the link of a stored note when Ctrl-C, `SIGTERM` or a closed terminal ended the upload. It now prints the link and the delete token whenever the note may exist, and a closed terminal no longer stops it.
 - CLI: `create` reported success when standard output could not be written, and the link was gone. It now prints both lines on standard error and exits with 1.
 - CLI: `open URL --all | head` crashed on a long note, and the attachments were lost. Through a pipe they are now saved before the text is written.
-- CLI: closing the terminal, or `SIGTERM`, at the question which attachments to save lost them all. They are now saved.
+- CLI: Ctrl-C, `SIGTERM` or a closed terminal ended `open` even after the reveal, and what it had not handed over yet was lost. It now finishes first: nothing cuts off an attachment, and leaving the question which ones to save, in whatever way, saves them all.
+- CLI: on Linux and macOS, when a disk that was nearly full took only a part of the text or of a new link, `open` and `create` reported success. All of it now goes to standard error, and the exit status is 1.
 - CLI: in Windows PowerShell 5.1, the `Saved:` lines could cost a script the end of a long text. With `$ErrorActionPreference = 'Stop'` and a redirected standard error, PowerShell ends the script at the first such line and drops what it has not read yet. The lines now wait a quarter of a second. The CLI documentation has a section about this PowerShell.
 - CLI and web: a note that took longer than 120 seconds to arrive was cut off after its read had been used.
 - CLI: `open` spent a read on a link without its secret if any password was passed with it.

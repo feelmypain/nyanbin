@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, fstatSync, writeFileSync } from 'node:fs'
 
 import { createAPI, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
 import { NyanbinError, parseNoteReference } from '../shared/protocol.js'
@@ -38,14 +38,26 @@ export function remark(text: string): void {
 
 /** The part of a Node stream that writing needs, so that the package's types need no Node types. */
 export type Output = {
+  fd?: number
   write(text: string, done: (error?: Error | null) => void): unknown
   on(event: 'error', listener: (error: Error) => void): unknown
   off(event: 'error', listener: (error: Error) => void): unknown
 }
 
+/** Whether a stream ends in a file. */
+export function isFile(output: Output): output is Output & { fd: number } {
+  try {
+    return output.fd !== undefined && fstatSync(output.fd).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** Writes all of `text`, and fails where console.log would stay silent. */
-export function writeAll(output: Output, text: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+export async function writeAll(output: Output, text: string): Promise<void> {
+  // A stream writes to a file once, and ignores it when a disk that is nearly full takes only a part.
+  if (isFile(output)) return writeFileSync(output.fd, Buffer.from(text))
+  await new Promise<void>((resolve, reject) => {
     // A failed write is an event as well, and one that nobody listens to ends the program.
     output.on('error', reject)
     output.write(text, (error) => {

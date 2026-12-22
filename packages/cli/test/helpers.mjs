@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { buildNoteUrl, encodeBase64Url, encryptPayload } from '../dist/index.js'
 
@@ -80,39 +81,80 @@ export async function noteServer(t, payload, { password, ...routes } = {}) {
 
 const preload = (code) => ['--import', `data:text/javascript,${encodeURIComponent(code)}`]
 
+// Ctrl-C is `SIGINT`, `kill` is `SIGTERM`, and a terminal that is closed sends `SIGHUP`. On Windows no
+// program can do that to another one, so there the CLI raises them itself, with the same effect.
+const windows = process.platform === 'win32'
+const raise = windows ? '((signal) => process.emit(signal, signal) || process.kill(process.pid))' : '((signal) => process.kill(process.pid, signal))'
+
+/** How a command ends that was interrupted with Ctrl-C: by the same signal, or a loop in a shell would go on. */
+export const interrupted = (code) => (windows ? code : 'SIGINT')
+
+/** Options for runCli that `sendSignal` needs. */
+export const withSignals = windows ? { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], nodeArgs: preload(`process.on('message', ${raise}); process.channel.unref()`) } : {}
+
 /**
- * Options for runCli with which `child.send('SIGINT')` works as Ctrl-C, and `child.send('SIGTERM')`
- * as `kill`. On Windows no program can do that to another one, so the CLI raises the signal itself.
+ * Sends the CLI a signal twice, as a closed terminal does, or somebody without patience. The second
+ * one can come when all is done already, and then the command may end of it.
  */
-export const withSignals = {
-  stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-  nodeArgs: preload("process.once('message', (signal) => { process.disconnect(); process.emit(signal) })"),
+export async function sendSignal(child, signal) {
+  for (let times = 0; times < 2; times += 1) {
+    if (windows) child.send(signal, () => {})
+    else child.kill(signal)
+    await sleep(1)
+  }
 }
+
+/** Lets the same happen while the CLI writes an attachment. */
+export const signalWhileSaving = (signal) => preload(`
+  import { open } from 'node:fs/promises'
+  import { setTimeout as sleep } from 'node:timers/promises'
+  const probe = await open(process.execPath)
+  await probe.close()
+  const { writeFile } = Object.getPrototypeOf(probe)
+  Object.getPrototypeOf(probe).writeFile = async function (data) {
+    for (let times = 0; times < 2; times += 1) {
+      ${raise}('${signal}')
+      await sleep(20)
+    }
+    return writeFile.call(this, data)
+  }
+`)
 
 /** Makes these streams look like terminals to the CLI, although they are not. */
 export const terminal = (...streams) => preload(streams.map((name) => `process.${name}.isTTY = true`).join(';'))
 
 /** Lets the CLI note in a file `order` what it writes, in that order, and whether `cat.txt` exists by then. */
 export const recording = preload(`
-  import { appendFileSync, existsSync } from 'node:fs'
+  import fs from 'node:fs'
+  const record = (name, text) => fs.appendFileSync('order', JSON.stringify([name, String(text), fs.existsSync('cat.txt')]) + '\\n')
   for (const name of ['stdout', 'stderr']) {
     const { write } = process[name]
     process[name].write = function (text, ...rest) {
-      appendFileSync('order', JSON.stringify([name, String(text), existsSync('cat.txt')]) + '\\n')
+      record(name, text)
       return write.call(this, text, ...rest)
     }
   }
+  // To a file, the text goes past its stream.
+  const { writeSync } = fs
+  fs.writeSync = (fd, data, ...rest) => {
+    if (fd === 1) record('stdout', data)
+    return writeSync(fd, data, ...rest)
+  }
 `)
 
-/** Runs Node.js to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise. `input` is text or bytes. */
-export async function runNode(args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], onStart } = {}) {
-  const child = spawn(process.execPath, args, { cwd, stdio })
+/**
+ * Runs a program to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise.
+ * `input` is text or bytes. `code` is its exit status, or the signal that ended it.
+ */
+export async function run(program, args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], onStart } = {}) {
+  const child = spawn(program, args, { cwd, stdio })
   const output = { stdout: [], stderr: [] }
   for (const name of ['stdout', 'stderr']) child[name]?.on('data', (chunk) => output[name].push(chunk))
   child.stdin.end(input)
   onStart?.(child)
-  const [code] = await once(child, 'close')
-  return { code, stdout: Buffer.concat(output.stdout).toString(), stderr: Buffer.concat(output.stderr).toString() }
+  const [code, signal] = await once(child, 'close')
+  return { code: code ?? signal, stdout: Buffer.concat(output.stdout).toString(), stderr: Buffer.concat(output.stderr).toString() }
 }
 
+export const runNode = (args, options) => run(process.execPath, args, options)
 export const runCli = (args, { nodeArgs = [], ...options } = {}) => runNode([...nodeArgs, resolve('dist/cli.js'), ...args], options)

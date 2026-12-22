@@ -5,7 +5,7 @@ import test from 'node:test'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
 import { parseDuration } from '../dist/utils/parsers.js'
-import { INFO, deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { INFO, deleteToken, id, interrupted, lifecycle, lost, runCli, sendSignal, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 const RESERVE = 'POST /api/notes/reserve'
 const COMMIT = `PUT /api/notes/${id}`
@@ -28,14 +28,16 @@ test('create prints the link and fails when nobody can say whether the note was 
   assert.match(result.stderr, /^could not reach the Nyanbin server .*\. The note may have been stored all the same$/m)
 })
 
-test('Ctrl-C or kill while the server stores the note still prints its link', async (t) => {
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+test('nothing ends create before the link is out, once the note is on its way', async (t) => {
+  const uncertain = 'the request was interrupted. The note may have been stored all the same\n'
+  for (const [signal, code, told] of [['SIGHUP', 0, ''], ['SIGINT', interrupted(1), uncertain], ['SIGTERM', 1, uncertain]]) {
     let child
-    const server = await noteServer(t, { [COMMIT]: () => child.send(signal) })
+    const commit = (response) => sendSignal(child, signal).then(() => response.end(JSON.stringify({ id })))
+    const server = await noteServer(t, { [COMMIT]: commit })
     const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...withSignals, onStart: (started) => { child = started } })
-    assert.equal(result.code, 1)
+    assert.equal(result.stderr, told, signal)
+    assert.ok([code, signal].includes(result.code), `${signal}: ${result.code}`)
     assert.equal((await openCreated(server, result)).text, 'nya')
-    assert.match(result.stderr, /^the request was interrupted\. The note may have been stored all the same$/m)
   }
 })
 

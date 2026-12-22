@@ -1,4 +1,4 @@
-import { constants, fstatSync } from 'node:fs'
+import { constants } from 'node:fs'
 import { lstat, mkdtemp, open, rm, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -17,7 +17,8 @@ import {
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { O_NOFOLLOW, errorMessage, explained, findNote, writeAll, type Output } from '../utils/utils.js'
+import { END_SIGNALS } from '../utils/signals.js'
+import { O_NOFOLLOW, errorMessage, explained, findNote, isFile, writeAll, type Output } from '../utils/utils.js'
 
 export type DownloadOptions = {
   all?: boolean
@@ -25,6 +26,8 @@ export type DownloadOptions = {
   raw?: boolean
   /** Ends the request under way. */
   signal?: AbortSignal
+  /** Called before the read is spent. From then on, the note exists only here. */
+  onReveal?: () => void
 }
 
 const OUTPUT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (O_NOFOLLOW ?? 0)
@@ -101,9 +104,6 @@ async function createOutputFile(directory: string, name: string, data: Uint8Arra
 
 type Report = (line: string) => void
 
-/** What ends a command from outside: a closed terminal, Ctrl-C, and `kill` or `timeout`. */
-const END_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
-
 /** Which files to keep. Whoever leaves the question keeps all of them, because the read is already spent. */
 async function askWhichFiles(files: readonly PrivateFile[], report: Report): Promise<readonly PrivateFile[]> {
   const left = new AbortController()
@@ -113,8 +113,20 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
   process.stdin.once('pause', leave)
   // Not once(): the question brings a listener of its own, which ends the process if it is the only one left.
   for (const signal of END_SIGNALS) process.on(signal, leave)
+  // Readline sets the terminal back at the end. One that was closed refuses that, and readline turns the
+  // refusal into an error that ends the process.
+  const { setRawMode } = process.stdin
+  process.stdin.setRawMode = (mode) => {
+    try {
+      return setRawMode.call(process.stdin, mode)
+    } catch {
+      return process.stdin
+    }
+  }
   try {
     const { default: checkbox } = await import('@inquirer/checkbox')
+    // Called with a signal that has come already, the question would never let go of the terminal.
+    left.signal.throwIfAborted()
     return await checkbox(
       {
         message: 'The note is already revealed. Which files should be saved?',
@@ -133,6 +145,7 @@ async function askWhichFiles(files: readonly PrivateFile[], report: Report): Pro
     return files
   } finally {
     process.stdin.off('pause', leave)
+    process.stdin.setRawMode = setRawMode
     for (const signal of END_SIGNALS) process.off(signal, leave)
   }
 }
@@ -214,13 +227,7 @@ function missingKey({ passwordProtected }: NoteInfo, secret?: Uint8Array, passwo
 const HEAD_START_MS = process.platform === 'win32' ? 250 : 0
 
 /** Whether standard output keeps what is written there, whatever becomes of this process. A pipe does not: nobody has to read it to its end. */
-function isLasting(): boolean {
-  try {
-    return process.stdout.isTTY || fstatSync(process.stdout.fd).isFile()
-  } catch {
-    return false
-  }
-}
+const isLasting = (): boolean => process.stdout.isTTY || isFile(process.stdout)
 
 /** Hands over a revealed note. It exists nowhere else, so each part has to be safe before anything can end this process. */
 async function deliver(payload: PrivatePayload, all: boolean, raw: boolean): Promise<void> {
@@ -251,6 +258,7 @@ export async function download(input: URL | string, options: DownloadOptions = {
   const info = await api.info(id)
   const missing = missingKey(info, secret, options.password)
   if (missing) throw new NyanbinError('INVALID_LINK', `${missing}. No read was used.`)
+  options.onReveal?.()
   const { envelope } = await api.reveal(id).catch((error: unknown) => {
     throw error instanceof NyanbinError && error.uncertain ? explained(error, 'The read may have been used.') : error
   })

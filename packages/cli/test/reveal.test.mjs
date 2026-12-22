@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { buildNoteUrl, buildShortUrl, saveFiles } from '../dist/index.js'
-import { REVEAL, deleteToken, file, id, lost, moveTemporary, note, noteServer, recording, runCli, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
+import { REVEAL, deleteToken, file, id, interrupted, lost, moveTemporary, note, noteServer, recording, run, runCli, sendSignal, signalWhileSaving, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 // Lets the first attempts to write a file fail halfway, as on a full disk.
 async function fillDisk(t, failures) {
@@ -49,17 +52,51 @@ test('a lost or damaged answer to the reveal says that the read may have been us
   assert.equal((await runCli(['open', refused.link])).stderr, 'Note not found\n')
 })
 
-test('Ctrl-C or kill during the reveal says that the read may have been used', async (t) => {
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+test('Ctrl-C or kill during the reveal says that the read may have been used, and a closed terminal does not stop it', async (t) => {
+  const uncertain = 'the request was interrupted. The read may have been used.\n'
+  for (const [signal, code, text, told] of [['SIGHUP', 0, 'nya\n', ''], ['SIGINT', interrupted(1), '', uncertain], ['SIGTERM', 1, '', uncertain]]) {
     let child
-    const server = await noteServer(t, note('nya'), { [REVEAL]: () => child.send(signal) })
+    const answer = await noteServer(t, note('nya'))
+    const { envelope } = await fetch(`${answer.origin}/api/notes/${id}/reveal`, { method: 'POST' }).then((response) => response.json())
+    const reveal = (response) => sendSignal(child, signal).then(() => response.end(JSON.stringify({ protocol: 1, envelope })))
+    const server = await noteServer(t, note('nya'), { [REVEAL]: reveal })
     const result = await runCli(['open', server.link], { ...withSignals, onStart: (started) => { child = started } })
-    assert.deepEqual([result.code, result.stderr], [1, 'the request was interrupted. The read may have been used.\n'])
+    assert.deepEqual([result.stdout, result.stderr], [text, told], signal)
+    assert.ok([code, signal].includes(result.code), `${signal}: ${result.code}`)
   }
 })
 
+test('nothing ends open between the reveal and the last file', async (t) => {
+  for (const [signal, code] of [['SIGHUP', 0], ['SIGINT', interrupted(0)], ['SIGTERM', 0]]) {
+    for (const stdout of ['pipe', 'file']) {
+      const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+      const directory = await temporaryDirectory(t)
+      const output = await open(join(directory, 'output'), 'w')
+      const result = await runCli(['open', server.link, '--all'], { cwd: directory, nodeArgs: signalWhileSaving(signal), stdio: ['pipe', stdout === 'file' ? output.fd : 'pipe', 'pipe'] })
+      await output.close()
+      assert.deepEqual([result.code, result.stderr], [code, 'Saved: cat.txt\n'], `${signal}, ${stdout}`)
+      assert.equal(stdout === 'file' ? await readFile(join(directory, 'output'), 'utf8') : result.stdout, 'nya\n')
+      assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
+    }
+  }
+})
+
+test('closing the terminal at the question saves every file', { skip: process.platform !== 'linux' && 'needs a terminal that a test can close' }, async (t) => {
+  const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
+  const directory = await temporaryDirectory(t)
+  // `script` opens a terminal for the command, and takes it along when it is killed.
+  const screen = spawn('script', ['-qc', `'${process.execPath}' '${resolve('dist/cli.js')}' open '${server.link}' > note.txt`, '/dev/null'], { cwd: directory, stdio: ['pipe', 'pipe', 'inherit'] })
+  let shown = ''
+  for await (const chunk of screen.stdout) if ((shown += chunk).includes('Which files should be saved?')) break
+  screen.kill('SIGKILL')
+  const path = join(directory, 'cat.txt')
+  for (let tries = 0; tries < 200 && !(existsSync(path) && (await readFile(path, 'utf8')) === 'meow'); tries += 1) await sleep(50)
+  assert.equal(await readFile(path, 'utf8'), 'meow')
+  assert.equal(await readFile(join(directory, 'note.txt'), 'utf8'), 'nya\n')
+})
+
 test('a reader that stops early, or ends the command, does not stop the files from being saved', async (t) => {
-  for (const [stop, code] of [[({ stdout }) => stdout.destroy(), 0], [(child) => child.kill('SIGKILL'), null]]) {
+  for (const [stop, code] of [[({ stdout }) => stdout.destroy(), 0], [(child) => child.kill('SIGKILL'), 'SIGKILL']]) {
     for (const text of ['nya', 'nya\n'.repeat(500_000)]) {
       const server = await noteServer(t, note(text, [file('cat.txt', 'meow')]))
       const directory = await temporaryDirectory(t)
@@ -114,6 +151,19 @@ test('text that stdout cannot take goes to stderr, and the files are still saved
   assert.equal(result.code, 1)
   assert.match(result.stderr, /^nya\\u\{001b\}\[2J$/m)
   assert.match(result.stderr, /^could not write the note text to standard output/m)
+  assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
+})
+
+test('a text that the disk takes only in part goes to stderr as a whole', { skip: process.platform === 'win32' && 'Windows refuses such a write altogether' }, async (t) => {
+  const text = 'nya\n'.repeat(5_000)
+  const server = await noteServer(t, note(text, [file('cat.txt', 'meow')]))
+  const directory = await temporaryDirectory(t)
+  // Files may not grow beyond eight blocks here, which has the effect of a disk that is nearly full.
+  const result = await run('sh', ['-c', 'ulimit -f 8 && exec "$@" > note.txt', 'sh', process.execPath, resolve('dist/cli.js'), 'open', server.link], { cwd: directory })
+  assert.equal(result.code, 1)
+  assert.ok(result.stderr.startsWith(text))
+  assert.match(result.stderr, /^could not write the note text to standard output/m)
+  assert.ok(text.startsWith(await readFile(join(directory, 'note.txt'), 'utf8')))
   assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
 })
 

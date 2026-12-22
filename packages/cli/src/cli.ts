@@ -12,6 +12,7 @@ import { createAPI } from './shared/api.js'
 import { UnconfirmedNoteError, type SealStage, type SealedNote } from './shared/note.js'
 import { TEXT_FORMATS, escapeTerminalLine, type Lifecycle, type TextFormat } from './shared/protocol.js'
 import { parseDuration, parseFile, parseMaxReads } from './utils/parsers.js'
+import { finishRegardless } from './utils/signals.js'
 import { getStdin, getStdinText } from './utils/stdin.js'
 import { errorMessage, remark, resolveLifecycle, writeAll } from './utils/utils.js'
 
@@ -30,8 +31,6 @@ const raw = new Option('--raw', 'write decrypted note text verbatim (unsafe on u
 const all = new Option('-a, --all', 'save every file without asking (always the case in a script or a pipe)').default(false)
 const deleteToken = new Option('-t, --delete-token <token>', 'creator delete token').makeOptionMandatory()
 const link = new Argument('<url>', 'Nyanbin note link or short link')
-/** Ctrl-C, and what `kill` and `timeout` send. */
-const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
 
 if (Number(process.versions.node.split('.')[0]) < 22) {
   console.error('Nyanbin requires Node.js 22 or newer')
@@ -71,10 +70,9 @@ type CreateOptions = {
 }
 
 async function createNote(text: string, files: string[], options: CreateOptions): Promise<void> {
-  // Once the note is on its way, Ctrl-C ends only the request: the server may have stored it, and its link is known only here.
+  // Once the note is on its way, the server may have stored it, and its link is known only here.
   const interrupt = new AbortController()
-  const stop = () => interrupt.abort()
-  const onStage = (stage: SealStage) => { if (stage === 'uploading') for (const signal of STOP_SIGNALS) process.once(signal, stop) }
+  const onStage = (stage: SealStage) => { if (stage === 'uploading') finishRegardless(interrupt) }
 
   const api = createAPI({ server: options.server, signal: interrupt.signal })
   const password = await readPassword(options)
@@ -90,8 +88,6 @@ async function createNote(text: string, files: string[], options: CreateOptions)
   } catch (error) {
     if (error instanceof UnconfirmedNoteError) await printNote(error.note)
     throw error
-  } finally {
-    for (const signal of STOP_SIGNALS) process.off(signal, stop)
   }
 }
 
@@ -177,10 +173,8 @@ program
   .addOption(raw)
   .action(async (url, options) => {
     const password = await readPassword(options)
-    // The first of them ends only the request: an interrupted reveal may have used the read, and what it brought exists nowhere else.
     const interrupt = new AbortController()
-    for (const signal of STOP_SIGNALS) process.once(signal, () => interrupt.abort())
-    await download(url, { all: options.all, raw: options.raw, password, signal: interrupt.signal })
+    await download(url, { all: options.all, raw: options.raw, password, signal: interrupt.signal, onReveal: () => finishRegardless(interrupt) })
   })
 
 program

@@ -19,6 +19,7 @@ const exec = promisify(execFile)
 export const SERVER = process.env.NYANBIN_E2E_URL ?? 'http://127.0.0.1:3000'
 export const OPS_SERVER = process.env.NYANBIN_E2E_OPS_URL ?? 'http://127.0.0.1:3001'
 export const PRESSURE_SERVER = process.env.NYANBIN_E2E_PRESSURE_URL ?? 'http://127.0.0.1:3002'
+export const FULL_SERVER = process.env.NYANBIN_E2E_FULL_URL ?? 'http://127.0.0.1:3003'
 const ERROR_CODES: string[] =
   JSON.parse(readFileSync('packages/backend/openapi.json', 'utf8')).components.schemas.Error.properties.code.enum
 

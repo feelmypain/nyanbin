@@ -1,6 +1,6 @@
 name: nyanbin-stage2-test
 
-# What the three app services have in common. Shared settings are in .env.dev.
+# What the app services have in common. Shared settings are in .env.dev.
 x-app: &app
   image: nyanbin:test
   env_file: .env.dev
@@ -22,7 +22,7 @@ x-app: &app
     start_period: 5s
 
 services:
-  valkey:
+  valkey: &valkey
     image: valkey/valkey:8.1-alpine
     command:
       - valkey-server
@@ -86,3 +86,21 @@ services:
       NYANBIN_STORAGE_BUDGET_BYTES: 1100000
     ports:
       - "127.0.0.1:3002:8000"
+
+  # An app whose Valkey runs out of memory: it refuses new data as soon as it holds 8 MB.
+  # Exercised by test/api/full.spec.ts on 127.0.0.1:3003.
+  valkey-tiny:
+    <<: *valkey
+    command: [valkey-server, --save, "", --appendonly, "no", --maxmemory, 8mb, --maxmemory-policy, noeviction]
+    ports: []
+
+  full:
+    <<: *app
+    depends_on:
+      valkey-tiny:
+        condition: service_healthy
+    environment:
+      NYANBIN_REDIS_URL: redis://valkey-tiny:6379/
+      NYANBIN_REDIS_PREFIX: "nyanbin:full:"
+    ports:
+      - "127.0.0.1:3003:8000"

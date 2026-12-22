@@ -31,8 +31,7 @@ pub async fn cors(
     next: Next,
 ) -> Response {
     let policy = &state.config.cors;
-    let is_api = request.uri().path().starts_with("/api/") || request.uri().path() == "/api";
-    if !is_api || !policy.enabled() {
+    if *policy == CorsPolicy::Off {
         return next.run(request).await;
     }
     let allowed = allowed_origin(policy, request.headers().get(ORIGIN));

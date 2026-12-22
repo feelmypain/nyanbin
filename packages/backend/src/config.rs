@@ -72,7 +72,7 @@ const RATE_LIMITS: [(Operation, &str, u32, &str); Operation::ALL.len()] = [
     ),
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Branding {
     pub name: String,
     pub description: String,
@@ -81,20 +81,14 @@ pub struct Branding {
 }
 
 /// Cross-origin access policy for `/api/*`. Credentials are never allowed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CorsPolicy {
     Off,
     Any,
     List(Vec<String>),
 }
 
-impl CorsPolicy {
-    pub fn enabled(&self) -> bool {
-        !matches!(self, CorsPolicy::Off)
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Config {
     pub listen_addr: SocketAddr,
     pub redis_url: String,

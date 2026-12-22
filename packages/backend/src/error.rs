@@ -1,11 +1,13 @@
 use axum::{
     Json,
+    extract::rejection::JsonRejection,
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
 use serde_json::json;
+use std::{error::Error, iter::successors};
 
-use crate::store::StoreError;
+use crate::{store::StoreError, stream::Stalled};
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -112,15 +114,21 @@ impl IntoResponse for ApiError {
     }
 }
 
-pub fn json_rejection(rejection: axum::extract::rejection::JsonRejection) -> ApiError {
-    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        ApiError::payload_too_large()
-    } else {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_json",
-            "Request body must be valid JSON matching the API schema",
-        )
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let first: Option<&dyn Error> = Some(&rejection);
+        let mut causes = successors(first, |&error| error.source());
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::payload_too_large()
+        } else if causes.any(|cause| cause.is::<Stalled>()) {
+            Self::invalid_request("Request body stopped arriving before it was complete")
+        } else {
+            Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                "Request body must be valid JSON matching the API schema",
+            )
+        }
     }
 }
 

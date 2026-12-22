@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { commitNote, OPS_SERVER, reserveNote, waitReady } from '../utils'
+import { overOneConnection } from './connection'
 
 // Rate limiting is server-side and stateful; run once, on Chromium, strictly in order —
 // every test below draws from the same per-client buckets on the ops instance.
@@ -85,6 +86,17 @@ test(`delete bucket admits ${DELETE_LIMIT} attempts per window, then 429`, async
     body: JSON.stringify({ deleteToken: forgedToken }),
   })
   await expectRateLimited(limited, WINDOW_SECONDS)
+
+  // The limiter never looks at a body. It still has to arrive before the refusal
+  // goes out, or the client sees a broken connection in place of the answer.
+  const answers = await overOneConnection(OPS_SERVER, [
+    { method: 'DELETE', path: `/api/notes/${reservation.id}`, body: ' '.repeat(3_000_000) },
+    { method: 'GET', path: '/api/live' },
+  ])
+  expect(answers).toEqual([
+    { status: 429, code: 'rate_limited', reused: false },
+    { status: 200, code: undefined, reused: true },
+  ])
 })
 
 test(`short-create global ceiling admits ${GLOBAL_SHORT_CREATE_LIMIT} requests, then 429`, async () => {

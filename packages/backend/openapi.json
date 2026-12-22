@@ -384,7 +384,7 @@
             "description": "Note deleted."
           },
           "400": {
-            "description": "Malformed note ID (`invalid_id`) or body (`invalid_json`).",
+            "description": "Malformed note ID (`invalid_id`) or body (`invalid_json`), or a body that stopped arriving (`invalid_request`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -544,7 +544,7 @@
             }
           },
           "400": {
-            "description": "Malformed note ID (`invalid_id`) or body (`invalid_json`).",
+            "description": "Malformed note ID (`invalid_id`) or body (`invalid_json`), or a body that stopped arriving (`invalid_request`).",
             "content": {
               "application/json": {
                 "schema": {

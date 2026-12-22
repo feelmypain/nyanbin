@@ -88,7 +88,7 @@ impl Limit {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct RateLimits([Limit; Operation::ALL.len()]);
 
 impl RateLimits {

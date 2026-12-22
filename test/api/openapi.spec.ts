@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import Ajv, { type ValidateFunction } from 'ajv'
 import { encodeBase64Url, hashDeleteToken, PROTOCOL_VERSION } from '../../packages/cli/src/shared/protocol'
 import { commitNote, SERVER, type ApiReservation } from '../utils'
+import { overOneConnection } from './connection'
 
 // The API contract is browser-independent; run it once, on Chromium.
 test.skip(({ browserName }) => browserName !== 'chromium', 'API contract specs run once, on Chromium')
@@ -195,6 +196,17 @@ test('duplicate delivery returns the documented reservation mismatch conflict', 
   )
   for (const duplicate of duplicates) await expectError(duplicate, 409, 'reservation_mismatch')
   await deleteReservationNote(reservation)
+})
+
+test('a body that is far too large gets its answer, and the connection stays usable', async () => {
+  const answers = await overOneConnection(SERVER, [
+    { method: 'POST', path: '/api/notes/reserve', body: ' '.repeat(3_000_000) },
+    { method: 'GET', path: '/api/live' },
+  ])
+  expect(answers).toEqual([
+    { status: 413, code: 'payload_too_large', reused: false },
+    { status: 200, code: undefined, reused: true },
+  ])
 })
 
 test('canonical envelope limit is inclusive and one decoded byte over returns payload too large', async () => {

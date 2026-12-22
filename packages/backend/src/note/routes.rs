@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::{
     AppState,
-    error::{ApiError, json_rejection},
+    error::ApiError,
     note::{
         CommitRequest, CreateResponse, DeleteTokenRequest, InfoResponse, Lifecycle, ReserveRequest,
         ReserveResponse, RevealResponse, ShortResolveResponse, ShortResponse,
@@ -27,7 +27,7 @@ pub async fn reserve(
     State(state): State<Arc<AppState>>,
     payload: JsonBody<ReserveRequest>,
 ) -> Result<(StatusCode, Json<ReserveResponse>), ApiError> {
-    let Json(request) = payload.map_err(json_rejection)?;
+    let Json(request) = payload?;
     let max_reads = validate_reserve(&request, &state.config)?;
     let random = SystemRandom::new();
     let (delete_token_bytes, delete_token) = generate_delete_token(&random)?;
@@ -72,7 +72,7 @@ pub async fn commit(
     payload: JsonBody<CommitRequest>,
 ) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
     validate_id(&id)?;
-    let Json(request) = payload.map_err(json_rejection)?;
+    let Json(request) = payload?;
     validate_commit(&id, &request, &state.config)?;
     let mismatch = |message| ApiError::new(StatusCode::CONFLICT, "reservation_mismatch", message);
     match state
@@ -116,7 +116,7 @@ pub async fn reveal(
 
 /// The hash the store compares with the one the note was reserved with.
 fn offered_hash(payload: JsonBody<DeleteTokenRequest>) -> Result<String, ApiError> {
-    let Json(request) = payload.map_err(json_rejection)?;
+    let Json(request) = payload?;
     validate_delete_token(&request.delete_token).map(|token| sha256_hex(&token))
 }
 

@@ -1,8 +1,5 @@
 use axum::{
-    body::Body,
-    extract::Request,
-    http::{HeaderName, HeaderValue},
-    middleware::Next,
+    http::{HeaderName, HeaderValue, header::CACHE_CONTROL},
     response::Response,
 };
 
@@ -26,9 +23,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("x-frame-options", "DENY"),
 ];
 
-pub async fn security_headers(request: Request<Body>, next: Next) -> Response {
-    let is_api = request.uri().path().starts_with("/api/") || request.uri().path() == "/api";
-    let mut response = next.run(request).await;
+pub async fn security_headers(mut response: Response) -> Response {
     for (name, value) in HEADERS {
         let name = HeaderName::from_static(name);
         // Inner layers (CORS) may have set a deliberate value — e.g. CORP
@@ -39,11 +34,13 @@ pub async fn security_headers(request: Request<Body>, next: Next) -> Response {
                 .insert(name, HeaderValue::from_static(value));
         }
     }
-    if is_api {
-        response
-            .headers_mut()
-            .insert("cache-control", HeaderValue::from_static("no-store"));
-    }
+    response
+}
+
+/// No cache may keep what the API answers: a reveal is only good once.
+pub async fn never_store(mut response: Response) -> Response {
+    let no_store = HeaderValue::from_static("no-store");
+    response.headers_mut().insert(CACHE_CONTROL, no_store);
     response
 }
 

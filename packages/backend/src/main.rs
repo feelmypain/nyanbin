@@ -3,12 +3,9 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     handler::Handler,
-    http::{
-        StatusCode,
-        header::{ALLOW, CONTENT_TYPE},
-    },
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
+    http::StatusCode,
+    middleware::{from_fn, from_fn_with_state, map_response},
+    response::Response,
     routing::{MethodRouter, any, delete, get, post, put},
 };
 use hyper_util::{
@@ -16,12 +13,15 @@ use hyper_util::{
     server::graceful::GracefulShutdown,
 };
 use std::{io, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, time::timeout};
-use tower_http::timeout::RequestBodyTimeoutLayer;
+use tokio::{
+    net::TcpListener,
+    time::{sleep, timeout},
+};
 use tower_service::Service as _;
 
 use nyanbin::{
     AppState,
+    body::finish_request,
     config::Config,
     cors, csp,
     error::ApiError,
@@ -30,6 +30,7 @@ use nyanbin::{
     rate_limit::{self, Operation},
     status,
     store::Store,
+    stream::ClientStream,
 };
 
 /// Every request body but a commit's is a few dozen bytes of JSON.
@@ -38,8 +39,6 @@ const SMALL_BODY_LIMIT: usize = 16 * 1024;
 /// starts this clock while a keep-alive connection waits for its next
 /// request, so it bounds idle connections too.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longest pause allowed between chunks of a request body.
-const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long shutdown waits for in-flight requests. `docker stop` sends
 /// SIGKILL after ten seconds.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(9);
@@ -75,7 +74,7 @@ async fn run() -> Result<(), String> {
     let commit = put(note::commit.layer(DefaultBodyLimit::max(body_limit)));
     let limited = |operation, route: MethodRouter<Arc<AppState>>| {
         let limit = (state.clone(), operation);
-        route.route_layer(middleware::from_fn_with_state(limit, rate_limit::enforce))
+        route.route_layer(from_fn_with_state(limit, rate_limit::enforce))
     };
     let api = Router::new()
         .route("/live", get(status::live))
@@ -104,19 +103,21 @@ async fn run() -> Result<(), String> {
             "/short/{code}",
             limited(Operation::ShortResolve, get(note::resolve_short)),
         )
-        .fallback(api_not_found);
+        .fallback(api_not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        // Commit raises its own limit to the envelope maximum.
+        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT));
 
     let app = Router::new()
         .nest("/api", api)
         // `nest` leaves this one path to the web app.
         .route("/api/", any(api_not_found))
+        // Up to here, layers are for the API alone.
+        .layer(from_fn_with_state(state.clone(), cors::cors))
+        .layer(map_response(csp::never_store))
         .fallback(serve_frontend)
-        // Commit raises its own limit to the envelope maximum.
-        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
-        .layer(RequestBodyTimeoutLayer::new(BODY_IDLE_TIMEOUT))
-        .layer(middleware::from_fn(normalize_api_errors))
-        .layer(middleware::from_fn_with_state(state.clone(), cors::cors))
-        .layer(middleware::from_fn(csp::security_headers))
+        .layer(map_response(csp::security_headers))
+        .layer(from_fn(finish_request))
         .with_state(state);
 
     let listener = TcpListener::bind(listen_addr)
@@ -151,7 +152,7 @@ async fn serve(listener: TcpListener, app: Router) {
                 // else, such as running out of file descriptors, gets one.
                 Err(error) => {
                     if !is_connection_error(&error) {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        sleep(Duration::from_secs(1)).await;
                     }
                     continue;
                 }
@@ -167,7 +168,8 @@ async fn serve(listener: TcpListener, app: Router) {
                 router.clone().call(request)
             },
         );
-        let connection = graceful.watch(http.serve_connection(TokioIo::new(stream), service));
+        let stream = TokioIo::new(ClientStream::new(stream));
+        let connection = graceful.watch(http.serve_connection(stream, service));
         tokio::spawn(async move {
             // A client that goes away mid-request is not worth reporting.
             let _ = connection.await;
@@ -287,31 +289,11 @@ async fn api_not_found() -> ApiError {
     )
 }
 
-async fn normalize_api_errors(request: Request<Body>, next: Next) -> Response {
-    let is_api = request.uri().path().starts_with("/api/") || request.uri().path() == "/api";
-    let response = next.run(request).await;
-    if !is_api || !response.status().is_client_error() && !response.status().is_server_error() {
-        return response;
-    }
-    let is_json = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/json"));
-    if is_json {
-        return response;
-    }
-    let status = response.status();
-    let (code, message) = match status {
-        StatusCode::METHOD_NOT_ALLOWED => ("method_not_allowed", "Method not allowed"),
-        StatusCode::PAYLOAD_TOO_LARGE => ("payload_too_large", "Request body is too large"),
-        StatusCode::NOT_FOUND => ("route_not_found", "API route not found"),
-        _ => ("invalid_request", "Request could not be processed"),
-    };
-    let mut normalized = ApiError::new(status, code, message).into_response();
-    // RFC 9110 requires a 405 to name the methods the route does allow.
-    if let Some(allow) = response.headers().get(ALLOW) {
-        normalized.headers_mut().insert(ALLOW, allow.clone());
-    }
-    normalized
+/// The router adds the `Allow` header that RFC 9110 asks for.
+async fn method_not_allowed() -> ApiError {
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "Method not allowed",
+    )
 }

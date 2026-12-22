@@ -88,18 +88,6 @@ pub struct Limit {
     pub global: u32,
 }
 
-impl Limit {
-    /// The limit while the enumeration tripwire (`resolve_hardened`) is
-    /// armed: a tenth of both caps. The client's cap shrinks too, or one
-    /// client could spend the whole reduced total and lock everyone else out.
-    fn hardened(self) -> Self {
-        Self {
-            client: (self.client / 10).max(1),
-            global: (self.global / 10).max(1),
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct RateLimits([Limit; Operation::ALL.len()]);
 
@@ -112,10 +100,16 @@ impl RateLimits {
         self.0[operation as usize]
     }
 
-    /// The tighter limit that `resolve_hardened` puts in place, for the one
-    /// operation it guards.
+    /// The limit while the enumeration tripwire (`resolve_hardened`) is
+    /// armed, for the one operation it guards: a tenth of both caps. The
+    /// client's cap shrinks too, or one client could spend the whole reduced
+    /// total and lock everyone else out.
     pub fn hardened(&self, operation: Operation) -> Option<Limit> {
-        (operation == Operation::ShortResolve).then(|| self.get(operation).hardened())
+        let Limit { client, global } = self.get(operation);
+        (operation == Operation::ShortResolve).then(|| Limit {
+            client: (client / 10).max(1),
+            global: (global / 10).max(1),
+        })
     }
 }
 
@@ -329,13 +323,12 @@ mod tests {
     #[test]
     fn hardened_limits_are_a_tenth_but_never_zero() {
         let limit = |client, global| Limit { client, global };
-        assert_eq!(limit(60, 600).hardened(), limit(6, 60));
-        assert_eq!(limit(5, 5).hardened(), limit(1, 1));
-
         let mut limits = RateLimits::default();
         limits.set(Operation::ShortResolve, limit(60, 600));
-        limits.set(Operation::Info, limit(120, 1200));
         assert_eq!(limits.hardened(Operation::ShortResolve), Some(limit(6, 60)));
+        limits.set(Operation::ShortResolve, limit(5, 5));
+        assert_eq!(limits.hardened(Operation::ShortResolve), Some(limit(1, 1)));
+        limits.set(Operation::Info, limit(120, 1200));
         assert_eq!(limits.hardened(Operation::Info), None);
     }
 }

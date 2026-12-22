@@ -158,10 +158,7 @@ impl Config {
     }
 
     pub fn http_body_limit(&self) -> usize {
-        self.max_envelope_bytes
-            .saturating_mul(4)
-            .div_ceil(3)
-            .saturating_add(4096)
+        (self.max_envelope_bytes * 4).div_ceil(3) + 4096
     }
 
     /// Settings that are allowed but keep clients from storing the largest

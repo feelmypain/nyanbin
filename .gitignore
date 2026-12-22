@@ -8,6 +8,8 @@ dist/
 target/
 .svelte-kit/
 packages/frontend/build/
+# CLI archives, as the README builds and downloads them
+/nyanbin*.tgz
 # Generated temporarily by the CLI prepack hook
 packages/cli/LICENSE
 packages/cli/THIRD_PARTY_NOTICES

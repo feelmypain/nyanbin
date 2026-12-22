@@ -10,6 +10,7 @@
     "docker:build": "docker compose -f docker-compose.dev.yaml build",
     "build": "pnpm --recursive run build",
     "licenses:generate": "node scripts/generate-dependency-licenses.mjs",
+    "openapi:lint": "npx --yes @redocly/cli@2.4.0 lint packages/backend/openapi.json",
     "check": "pnpm --filter nyanbin build && pnpm --recursive --if-present run check",
     "test": "playwright test",
     "test:local": "playwright test --project=chromium",

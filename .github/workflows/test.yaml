@@ -36,7 +36,7 @@ jobs:
       - name: Dependency inventory is current
         run: pnpm run licenses:generate && git diff --exit-code -- DEPENDENCY_LICENSES.csv
       - name: OpenAPI document is valid
-        run: npx --yes @redocly/cli@2.4.0 lint packages/backend/openapi.json
+        run: pnpm run openapi:lint
       # Builds the CLI first. The web app takes its shared code and types from that build.
       - name: CLI build and unit tests
         run: pnpm --filter nyanbin test

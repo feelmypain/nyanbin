@@ -21,7 +21,7 @@ use crate::{
     config::Config,
     error::ApiError,
     note::{NoteId, hex},
-    store::{RateDecision, StoreClock, Switch},
+    store::{StoreClock, Switch},
 };
 
 /// Each operation has its own limits and counters, so that a flood of one
@@ -163,24 +163,15 @@ pub async fn enforce(
         Operation::Commit => Upload::of(&mut request, &state.config).await,
         _ => None,
     };
-    match state
-        .store
+    let store = &state.store;
+    let clock = store
         .rate_limit(operation, &client_bucket, upload, &state.config)
-        .await?
-    {
-        RateDecision::Allowed(clock) => {
-            request.extensions_mut().insert(Admission {
-                client_bucket,
-                clock,
-            });
-            Ok(next.run(request).await)
-        }
-        RateDecision::Limited { retry_after } => Err(ApiError::rate_limited(retry_after)),
-        RateDecision::Disabled => Err(match operation.switch() {
-            Some(Switch::ShortOff) => ApiError::short_disabled(),
-            _ => ApiError::writes_disabled(),
-        }),
-    }
+        .await?;
+    request.extensions_mut().insert(Admission {
+        client_bucket,
+        clock,
+    });
+    Ok(next.run(request).await)
 }
 
 fn client_bucket(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> String {

@@ -17,7 +17,6 @@ use crate::{
         sha256_hex, validate_commit, validate_delete_token, validate_reserve,
     },
     rate_limit::Admission,
-    store::{CommitResult, DeleteResult, ShortCreateResult},
 };
 
 const MAX_ID_ATTEMPTS: usize = 16;
@@ -127,31 +126,18 @@ pub async fn commit(
     JsonObject(request): JsonObject<CommitRequest>,
 ) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
     validate_commit(&id, &request, &state.config)?;
-    let mismatch = |message| ApiError::new(StatusCode::CONFLICT, "reservation_mismatch", message);
-    match state
-        .store
+    let store = &state.store;
+    store
         .commit(&id, &request, &admission, &state.config)
-        .await?
-    {
-        CommitResult::Created => Ok((StatusCode::CREATED, Json(CreateResponse { id }))),
-        CommitResult::Missing => Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "reservation_not_found",
-            "Reservation not found or expired",
-        )),
-        CommitResult::Mismatch => Err(mismatch("Commit does not match the reservation")),
-        CommitResult::Collision => Err(mismatch("A note already exists for this reservation")),
-        CommitResult::Pressure => Err(ApiError::storage_pressure()),
-        CommitResult::QuotaExceeded { retry_after } => Err(ApiError::rate_limited(retry_after)),
-    }
+        .await?;
+    Ok((StatusCode::CREATED, Json(CreateResponse { id })))
 }
 
 pub async fn info(
     State(state): State<Arc<AppState>>,
     NoteId(id): NoteId,
 ) -> Result<Json<InfoResponse>, ApiError> {
-    let info = state.store.info(&id).await?;
-    info.map(Json).ok_or_else(ApiError::not_found)
+    state.store.info(&id).await.map(Json)
 }
 
 pub async fn reveal(
@@ -159,10 +145,9 @@ pub async fn reveal(
     Extension(Admission { clock, .. }): Extension<Admission>,
     NoteId(id): NoteId,
 ) -> Result<Json<RevealResponse>, ApiError> {
-    let envelope = state.store.reveal(&id, clock).await?;
     Ok(Json(RevealResponse {
         protocol: crate::config::PROTOCOL_VERSION,
-        envelope: envelope.ok_or_else(ApiError::not_found)?,
+        envelope: state.store.reveal(&id, clock).await?,
     }))
 }
 
@@ -178,11 +163,8 @@ pub async fn delete_note(
     JsonObject(request): JsonObject<DeleteTokenRequest>,
 ) -> Result<StatusCode, ApiError> {
     let offered_hash = offered_hash(&request)?;
-    match state.store.delete(&id, &offered_hash, clock).await? {
-        DeleteResult::Deleted => Ok(StatusCode::NO_CONTENT),
-        DeleteResult::Missing => Err(ApiError::not_found()),
-        DeleteResult::Forbidden => Err(ApiError::invalid_delete_token()),
-    }
+    state.store.delete(&id, &offered_hash, clock).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn create_short(
@@ -196,20 +178,10 @@ pub async fn create_short(
     for _ in 0..MAX_ID_ATTEMPTS {
         let code = generate_short_code(&random)?;
         let store = &state.store;
-        return match store.create_short(&id, &offered_hash, &code, clock).await? {
-            ShortCreateResult::Collision => continue,
-            ShortCreateResult::Created => Ok((StatusCode::CREATED, Json(ShortResponse { code }))),
-            ShortCreateResult::Exists { code } => {
-                Ok((StatusCode::OK, Json(ShortResponse { code })))
-            }
-            ShortCreateResult::Missing => Err(ApiError::not_found()),
-            ShortCreateResult::Forbidden => Err(ApiError::invalid_delete_token()),
-            ShortCreateResult::Unprotected => Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "short_link_requires_password",
-                "Short links are only available for password-protected notes",
-            )),
-        };
+        let created = store.create_short(&id, &offered_hash, &code, clock);
+        if let Some((status, code)) = created.await? {
+            return Ok((status, Json(ShortResponse { code })));
+        }
     }
     Err(ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -223,7 +195,6 @@ pub async fn resolve_short(
     ShortCode(code): ShortCode,
 ) -> Result<Json<ShortResolveResponse>, ApiError> {
     let id = state.store.resolve_short(&code).await?;
-    let id = id.ok_or_else(ApiError::not_found)?;
     Ok(Json(ShortResolveResponse { id }))
 }
 

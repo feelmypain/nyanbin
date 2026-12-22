@@ -9,6 +9,7 @@
 
 mod connection;
 
+use axum::http::StatusCode;
 use redis::{Cmd, FromRedisValue, Pipeline, Script, ScriptInvocation, aio::ConnectionManager};
 use std::{
     cmp::Reverse,
@@ -20,6 +21,7 @@ use std::{
 
 use crate::{
     config::{Config, PROTOCOL_VERSION, SMALL_NOTE_BYTES},
+    error::ApiError,
     note::{CommitRequest, InfoLifecycle, InfoResponse, decoded_len},
     rate_limit::{Admission, Operation, Upload},
 };
@@ -484,47 +486,6 @@ impl Switch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreError;
 
-#[derive(Debug)]
-pub enum CommitResult {
-    Created,
-    Missing,
-    Mismatch,
-    Collision,
-    /// Storage budget brownout: the commit was rejected under pressure.
-    Pressure,
-    /// The client's hourly byte quota is used up until the hour ends.
-    QuotaExceeded {
-        retry_after: u64,
-    },
-}
-
-#[derive(Debug)]
-pub enum ShortCreateResult {
-    Created,
-    Exists { code: String },
-    Collision,
-    Missing,
-    Forbidden,
-    Unprotected,
-}
-
-#[derive(Debug)]
-pub enum DeleteResult {
-    Deleted,
-    Missing,
-    Forbidden,
-}
-
-#[derive(Debug)]
-pub enum RateDecision {
-    Allowed(StoreClock),
-    Limited {
-        retry_after: u64,
-    },
-    /// The operation's switch is on.
-    Disabled,
-}
-
 /// Valkey's clock as the rate limiter read it, just before a script that
 /// needs a deadline on it. The server's own clock may show another time.
 #[derive(Clone, Copy, Debug)]
@@ -553,6 +514,17 @@ fn state(reply: &Reply) -> (&str, &[String]) {
     reply
         .split_first()
         .map_or(("", &[]), |(state, values)| (state, values))
+}
+
+/// What a request about a stored note is told when its script did not end in
+/// 'ok'.
+fn refusal(state: &str) -> ApiError {
+    match state {
+        "missing" => ApiError::not_found(),
+        "forbidden" => ApiError::invalid_delete_token(),
+        // 'corrupt', 'late', or an answer in an unexpected shape.
+        _ => ApiError::storage(),
+    }
 }
 
 fn number<T: FromStr>(value: &str) -> Result<T, StoreError> {
@@ -662,7 +634,7 @@ impl Store {
         request: &CommitRequest,
         admission: &Admission,
         config: &Config,
-    ) -> Result<CommitResult, StoreError> {
+    ) -> Result<(), ApiError> {
         let lifecycle = &request.lifecycle;
         let envelope_chars = request.envelope.len() as u64;
         let reply = self
@@ -691,22 +663,28 @@ impl Store {
             )
             .await?;
         match state(&reply) {
-            ("ok", _) => Ok(CommitResult::Created),
-            ("missing", _) => Ok(CommitResult::Missing),
-            ("mismatch", _) => Ok(CommitResult::Mismatch),
-            ("collision", _) => Ok(CommitResult::Collision),
-            ("pressure", _) => Ok(CommitResult::Pressure),
-            ("quota", [retry_after]) => Ok(CommitResult::QuotaExceeded {
-                retry_after: number(retry_after)?,
-            }),
-            _ => Err(StoreError),
+            ("ok", _) => Ok(()),
+            ("missing", _) => Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "reservation_not_found",
+                "Reservation not found or expired",
+            )),
+            ("mismatch", _) => Err(ApiError::reservation_mismatch(
+                "Commit does not match the reservation",
+            )),
+            ("collision", _) => Err(ApiError::reservation_mismatch(
+                "A note already exists for this reservation",
+            )),
+            ("pressure", _) => Err(ApiError::storage_pressure()),
+            ("quota", [retry_after]) => Err(ApiError::rate_limited(number(retry_after)?)),
+            _ => Err(ApiError::storage()),
         }
     }
 
-    pub async fn info(&self, id: &str) -> Result<Option<InfoResponse>, StoreError> {
+    pub async fn info(&self, id: &str) -> Result<InfoResponse, ApiError> {
         let reply = self.run(self.call(&INFO).key(self.key("note", id))).await?;
         match state(&reply) {
-            ("ok", [expires_at, max_reads, remaining_reads, password]) => Ok(Some(InfoResponse {
+            ("ok", [expires_at, max_reads, remaining_reads, password]) => Ok(InfoResponse {
                 protocol: PROTOCOL_VERSION,
                 lifecycle: InfoLifecycle {
                     expires_at: number(expires_at)?,
@@ -714,21 +692,19 @@ impl Store {
                     remaining_reads: read_count(remaining_reads)?,
                 },
                 password_protected: password == "1",
-            })),
-            ("missing", _) => Ok(None),
-            _ => Err(StoreError),
+            }),
+            (state, _) => Err(refusal(state)),
         }
     }
 
     /// Takes one read of a note, the last of which ends it.
-    pub async fn reveal(&self, id: &str, clock: StoreClock) -> Result<Option<String>, StoreError> {
+    pub async fn reveal(&self, id: &str, clock: StoreClock) -> Result<String, ApiError> {
         let mut reply = self
             .run_in_time(self.call(&REVEAL).key(self.key("note", id)).arg(id), clock)
             .await?;
         match state(&reply) {
-            ("ok", [_]) => Ok(reply.pop()),
-            ("missing", _) => Ok(None),
-            _ => Err(StoreError),
+            ("ok", [_]) => Ok(reply.swap_remove(1)),
+            (state, _) => Err(refusal(state)),
         }
     }
 
@@ -737,7 +713,7 @@ impl Store {
         id: &str,
         offered_hash: &str,
         clock: StoreClock,
-    ) -> Result<DeleteResult, StoreError> {
+    ) -> Result<(), ApiError> {
         let reply = self
             .run_in_time(
                 self.call(&DELETE)
@@ -748,10 +724,8 @@ impl Store {
             )
             .await?;
         match state(&reply) {
-            ("ok", _) => Ok(DeleteResult::Deleted),
-            ("missing", _) => Ok(DeleteResult::Missing),
-            ("forbidden", _) => Ok(DeleteResult::Forbidden),
-            _ => Err(StoreError),
+            ("ok", _) => Ok(()),
+            (state, _) => Err(refusal(state)),
         }
     }
 
@@ -769,13 +743,15 @@ impl Store {
         Ok(state(&reply).0 == "ok")
     }
 
+    /// Returns the short code of a note, which can be an earlier one instead
+    /// of `code`, or None when another note has `code`.
     pub async fn create_short(
         &self,
         id: &str,
         offered_hash: &str,
         code: &str,
         clock: StoreClock,
-    ) -> Result<ShortCreateResult, StoreError> {
+    ) -> Result<Option<(StatusCode, String)>, ApiError> {
         let reply = self
             .run_in_time(
                 self.call(&SHORT_CREATE)
@@ -788,35 +764,36 @@ impl Store {
             )
             .await?;
         match state(&reply) {
-            ("ok", _) => Ok(ShortCreateResult::Created),
-            ("exists", [code]) => Ok(ShortCreateResult::Exists { code: code.clone() }),
-            ("collision", _) => Ok(ShortCreateResult::Collision),
-            ("missing", _) => Ok(ShortCreateResult::Missing),
-            ("forbidden", _) => Ok(ShortCreateResult::Forbidden),
-            ("unprotected", _) => Ok(ShortCreateResult::Unprotected),
-            _ => Err(StoreError),
+            ("ok", _) => Ok(Some((StatusCode::CREATED, code.to_string()))),
+            ("exists", [code]) => Ok(Some((StatusCode::OK, code.clone()))),
+            ("collision", _) => Ok(None),
+            ("unprotected", _) => Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "short_link_requires_password",
+                "Short links are only available for password-protected notes",
+            )),
+            (state, _) => Err(refusal(state)),
         }
     }
 
-    pub async fn resolve_short(&self, code: &str) -> Result<Option<String>, StoreError> {
+    pub async fn resolve_short(&self, code: &str) -> Result<String, ApiError> {
         let mut reply = self
             .run(self.call(&SHORT_RESOLVE).key(self.key("short", code)))
             .await?;
         match state(&reply) {
-            ("ok", [_]) => Ok(reply.pop()),
-            ("missing", _) => Ok(None),
-            _ => Err(StoreError),
+            ("ok", [_]) => Ok(reply.swap_remove(1)),
+            (state, _) => Err(refusal(state)),
         }
     }
 
-    /// Counts a request, and says whether it may go ahead.
+    /// Counts a request, and refuses it if it may not go ahead.
     pub async fn rate_limit(
         &self,
         operation: Operation,
         client_bucket: &str,
         upload: Option<Upload>,
         config: &Config,
-    ) -> Result<RateDecision, StoreError> {
+    ) -> Result<StoreClock, ApiError> {
         let limit = config.rate_limits.get(operation);
         let hardened = config.rate_limits.hardened(operation).unwrap_or_default();
         let (reserved_id, seconds) = upload.map_or_else(Default::default, |upload| {
@@ -848,15 +825,16 @@ impl Store {
         };
         let reply = self.connection.ask(self.timeout, send).await?;
         match state(&reply) {
-            ("ok", [millis]) => Ok(RateDecision::Allowed(StoreClock {
+            ("ok", [millis]) => Ok(StoreClock {
                 millis: number(millis)?,
                 read_at: Instant::now(),
-            })),
-            ("disabled", _) => Ok(RateDecision::Disabled),
-            ("limited", [retry_after]) => Ok(RateDecision::Limited {
-                retry_after: number(retry_after)?,
             }),
-            _ => Err(StoreError),
+            ("limited", [retry_after]) => Err(ApiError::rate_limited(number(retry_after)?)),
+            ("disabled", _) => Err(match operation.switch() {
+                Some(Switch::ShortOff) => ApiError::short_disabled(),
+                _ => ApiError::writes_disabled(),
+            }),
+            _ => Err(ApiError::storage()),
         }
     }
 

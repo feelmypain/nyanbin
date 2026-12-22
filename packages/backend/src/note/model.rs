@@ -212,9 +212,7 @@ fn validate_envelope(id: &str, request: &CommitRequest, config: &Config) -> Resu
         u32::from_be_bytes(header[41..45].try_into().map_err(|_| invalid_envelope())?);
     let max_reads = (encoded_reads != 0).then_some(encoded_reads);
     if expires_at != request.lifecycle.expires_at || max_reads != request.lifecycle.max_reads {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "reservation_mismatch",
+        return Err(ApiError::reservation_mismatch(
             "Envelope header does not match the reserved lifecycle",
         ));
     }

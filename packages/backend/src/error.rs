@@ -51,6 +51,10 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "note_not_found", "Note not found")
     }
 
+    pub const fn reservation_mismatch(message: &'static str) -> Self {
+        Self::new(StatusCode::CONFLICT, "reservation_mismatch", message)
+    }
+
     pub const fn invalid_delete_token() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,

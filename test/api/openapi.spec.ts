@@ -16,7 +16,7 @@ const encoder = new TextEncoder()
 function canonicalEnvelope(
   reservation: ApiReservation,
   length: number,
-  protocol = PROTOCOL_VERSION,
+  protocol: number = PROTOCOL_VERSION,
 ): string {
   const bytes = new Uint8Array(length)
   bytes[0] = protocol

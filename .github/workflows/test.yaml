@@ -42,6 +42,8 @@ jobs:
         run: pnpm --filter nyanbin test
       - name: Web type check
         run: pnpm --filter @nyanbin/web check
+      - name: Type check of the end-to-end tests
+        run: pnpm run check:tests
       - name: Web build
         run: pnpm --filter @nyanbin/web build
       - name: Rust format

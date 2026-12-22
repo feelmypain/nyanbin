@@ -1,10 +1,16 @@
-use std::{env, process::ExitCode, time::Duration};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, Write},
+    process::ExitCode,
+    time::Duration,
+};
 
 use nyanbin::{
     config::Config,
     note::is_note_id,
     rate_limit::Operation,
-    store::{Store, StoreError, Switch},
+    store::{ByClient, Store, StoreError, Switch},
 };
 
 const DEFAULT_BLOCK_TTL_SECONDS: u64 = 3_600;
@@ -41,17 +47,28 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), String> {
-    let command = parse_args(env::args().skip(1))?;
+    let args: Result<Vec<String>, OsString> =
+        env::args_os().skip(1).map(OsString::into_string).collect();
+    let command = parse_args(args.map_err(|_| format!("arguments must be text\n{USAGE}"))?)?;
     if command == Command::Help {
-        println!("{USAGE}");
-        return Ok(());
+        return print(USAGE);
     }
 
     let config = Config::from_env()?;
     let store = Store::connect(&config).await?;
     let answer = execute(&store, &config, command).await;
-    println!("{}", answer.map_err(|error| error.to_string())?);
-    Ok(())
+    print(&answer.map_err(|StoreError| "Valkey command failed".to_string())?)
+}
+
+/// Writes the answer. A reader that has seen enough and left, such as
+/// `head`, is no reason to fail.
+fn print(answer: &str) -> Result<(), String> {
+    match writeln!(io::stdout(), "{answer}") {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("could not write the answer: {error}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn execute(store: &Store, config: &Config, command: Command) -> Result<String, StoreError> {
@@ -104,6 +121,7 @@ async fn stats(store: &Store, budget: u64) -> Result<String, StoreError> {
     if let Some(percent) = (used * 100).checked_div(budget) {
         lines.push(format!("storage_budget_bytes={budget}"));
         lines.push(format!("storage_used_percent={percent}"));
+        lines.push(format!("storage_measured={}", store.is_measured().await?));
     }
     let blocked = store.blocked_bucket_count().await?;
     lines.push(format!("blocked_buckets={blocked}"));
@@ -116,12 +134,16 @@ async fn stats(store: &Store, budget: u64) -> Result<String, StoreError> {
     for (name, total) in names.iter().zip(totals) {
         lines.push(format!("  {name}={total}"));
     }
-    lines.push("top_rejected_buckets:".to_string());
-    for (operation, buckets) in store.top_rejected_buckets(5).await? {
-        for (bucket, count) in buckets {
-            lines.push(format!("  {} {bucket}={count}", operation.name()));
+    let mut list = |title: &str, clients: Vec<ByClient>| {
+        lines.push(format!("{title}:"));
+        for (operation, buckets) in clients {
+            for (bucket, count) in buckets {
+                lines.push(format!("  {} {bucket}={count}", operation.name()));
+            }
         }
-    }
+    };
+    list("top_rejected_buckets", store.top_rejected_buckets(5).await?);
+    list("busiest_buckets", store.busiest_buckets(10).await?);
     Ok(lines.join("\n"))
 }
 

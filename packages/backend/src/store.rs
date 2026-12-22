@@ -11,6 +11,8 @@ mod connection;
 
 use redis::{Cmd, FromRedisValue, Pipeline, Script, ScriptInvocation, aio::ConnectionManager};
 use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
     str::FromStr,
     sync::LazyLock,
     time::{Duration, Instant},
@@ -113,10 +115,13 @@ end
 //   sizes   hash of note id to the bytes it holds
 const LEDGER_LUA: &str = r#"
 local meter_key, expiry_key, sizes_key = prefix .. 'meter:bytes', prefix .. 'meter:expiry', prefix .. 'meter:sizes'
+-- Enters a note, or corrects its entry. The meter counts a note once both
+-- sets know it.
 local function hold(id, expires_at, size)
+  local counted = redis.call('ZSCORE', expiry_key, id) and tonumber(redis.call('HGET', sizes_key, id)) or 0
   redis.call('ZADD', expiry_key, expires_at, id)
   redis.call('HSET', sizes_key, id, size)
-  redis.call('INCRBY', meter_key, size)
+  redis.call('INCRBY', meter_key, size - counted)
 end
 local function release(id)
   redis.call('ZREM', expiry_key, id)
@@ -242,8 +247,10 @@ remove_note(KEYS[1], ARGV[2])
 return {'ok'}
 "#;
 
-// KEYS: 1 note; ARGV: 2 note id
+// KEYS: 1 note, 2 reservation; ARGV: 2 note id
+// Revoking an id that is only reserved keeps its note from being stored.
 const REVOKE_SCRIPT: &str = r#"
+if redis.call('DEL', KEYS[2]) == 1 then return {'ok'} end
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
 remove_note(KEYS[1], ARGV[2])
 return {'ok'}
@@ -363,22 +370,19 @@ return {total, redis.call('ZCARD', expiry_key)}
 // existed, or after its keys were lost) and corrects the size of those it
 // holds under another measure, such as the decoded bytes that earlier
 // releases recorded. A note deleted since it was measured is skipped.
-// Returns {bytes, notes}.
 const ADOPT_SCRIPT: &str = r#"
 for index, note_key in ipairs(KEYS) do
-  local id, size = ARGV[index * 2], tonumber(ARGV[index * 2 + 1])
   local expires_at = tonumber(redis.call('HGET', note_key, 'expires_at'))
-  if expires_at then
-    local held = tonumber(redis.call('HGET', sizes_key, id))
-    if not held then
-      hold(id, expires_at, size)
-    elseif held ~= size then
-      redis.call('HSET', sizes_key, id, size)
-      redis.call('INCRBY', meter_key, size - held)
-    end
-  end
+  if expires_at then hold(ARGV[index * 2], expires_at, tonumber(ARGV[index * 2 + 1])) end
 end
-return {tonumber(redis.call('GET', meter_key)) or 0, redis.call('ZCARD', expiry_key)}
+"#;
+
+// ARGV: from 2, ids in the ledger for which no note was found. Releases
+// them, except for a note that was stored since.
+const DROP_SCRIPT: &str = r#"
+for index = 2, #ARGV do
+  if redis.call('EXISTS', prefix .. 'note:' .. ARGV[index]) == 0 then release(ARGV[index]) end
+end
 "#;
 
 /// A script made of the shared parts it uses and its own.
@@ -404,6 +408,7 @@ static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| script(&[LIMITS_LUA, RATE
 static REAP: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, REAP_SCRIPT]));
 static RECOUNT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, RECOUNT_SCRIPT]));
 static ADOPT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, ADOPT_SCRIPT]));
+static DROP: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, DROP_SCRIPT]));
 
 /// Fixed bytes a stored note costs besides its envelope: the note hash's
 /// other fields and their table entries, the key and its expiry, and the
@@ -465,14 +470,6 @@ impl Switch {
 /// nothing about a request can reach a log or a response through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreError;
-
-impl std::fmt::Display for StoreError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Valkey command failed")
-    }
-}
-
-impl std::error::Error for StoreError {}
 
 #[derive(Debug)]
 pub enum CommitResult {
@@ -745,11 +742,16 @@ impl Store {
         }
     }
 
-    /// Operator revocation: deletes a note (and its short code) without a
-    /// delete token. Returns true when the note existed.
+    /// Operator revocation: ends a note (and its short code) or its
+    /// reservation, without a delete token. Returns true when there was one.
     pub async fn revoke(&self, id: &str) -> Result<bool, StoreError> {
         let reply = self
-            .run(self.call(&REVOKE).key(self.key("note", id)).arg(id))
+            .run(
+                self.call(&REVOKE)
+                    .key(self.key("note", id))
+                    .key(self.key("reservation", id))
+                    .arg(id),
+            )
             .await?;
         Ok(state(&reply).0 == "ok")
     }
@@ -893,19 +895,25 @@ impl Store {
     /// between is never overwritten.
     pub async fn recount_meter(&self) -> Result<MeterSnapshot, StoreError> {
         self.meter_bytes().await?;
-        self.measure(&self.call(&RECOUNT)).await
+        let (bytes, notes): (i64, u64) = self.run(&self.call(&RECOUNT)).await?;
+        Ok(MeterSnapshot {
+            bytes: bytes.max(0) as u64,
+            notes,
+        })
     }
 
-    /// Full reconciliation, run at startup and by `nyanbin-admin resync`: a
-    /// recount, then a pass over every stored note that enters the notes
-    /// the ledger does not hold and re-measures the rest with
-    /// `stored_footprint`. The pass scans the whole keyspace, so the
-    /// periodic repair leaves it out.
+    /// Full reconciliation, run at startup and by `nyanbin-admin resync`:
+    /// enters every stored note in the ledger under its size by
+    /// `stored_footprint`, drops the entries whose note is gone, then
+    /// recounts. The pass scans the whole keyspace, so the periodic repair
+    /// leaves it out while the ledger is measured. It is that from the end
+    /// of one such pass to the start of the next.
     pub async fn resync_meter(&self) -> Result<MeterSnapshot, StoreError> {
-        let mut snapshot = self.recount_meter().await?;
+        let measured = self.key("meter", "measured");
+        let () = self.query(redis::cmd("DEL").arg(&measured)).await?;
         let note_prefix = self.key("note", "");
-        let keys = self.scan_keys(&format!("{note_prefix}*")).await?;
-        for page in keys.chunks(200) {
+        let notes = self.scan_keys(&format!("{note_prefix}*")).await?;
+        for page in notes.chunks(200) {
             let mut measure = redis::pipe();
             for key in page {
                 measure.cmd("HSTRLEN").arg(key).arg("envelope");
@@ -919,17 +927,29 @@ impl Store {
                     .arg(&key[note_prefix.len()..])
                     .arg(stored_footprint(length));
             }
-            snapshot = self.measure(&adopt).await?;
+            let () = self.run(&adopt).await?;
         }
+        let stored: HashSet<&str> = notes.iter().map(|key| &key[note_prefix.len()..]).collect();
+        let mut entries = redis::pipe();
+        let by_expiry = entries.cmd("ZRANGE").arg(self.key("meter", "expiry"));
+        by_expiry.arg(0).arg(-1);
+        entries.cmd("HKEYS").arg(self.key("meter", "sizes"));
+        let entries: Vec<Vec<String>> = self.query_all(&entries).await?;
+        let mut gone: Vec<&str> = entries.iter().flatten().map(String::as_str).collect();
+        gone.retain(|id| !stored.contains(id));
+        for page in gone.chunks(200) {
+            let () = self.run(self.call(&DROP).arg(page)).await?;
+        }
+        let snapshot = self.recount_meter().await?;
+        let () = self.query(redis::cmd("SET").arg(&measured).arg(1)).await?;
         Ok(snapshot)
     }
 
-    async fn measure(&self, call: &ScriptInvocation<'_>) -> Result<MeterSnapshot, StoreError> {
-        let (bytes, notes): (i64, u64) = self.run(call).await?;
-        Ok(MeterSnapshot {
-            bytes: bytes.max(0) as u64,
-            notes,
-        })
+    /// Whether the ledger holds every stored note. Until its first full pass
+    /// it may miss some, and the storage guard lets too much in.
+    pub async fn is_measured(&self) -> Result<bool, StoreError> {
+        let measured = self.key("meter", "measured");
+        self.query(redis::cmd("EXISTS").arg(measured)).await
     }
 
     /// Valkey's `maxmemory` (0 when unlimited), or None when it cannot be
@@ -966,10 +986,7 @@ impl Store {
 
     /// The clients each operation refused most this hour and the last: the
     /// operator-facing view for `nyanbin-admin block`.
-    pub async fn top_rejected_buckets(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(Operation, Vec<(String, u64)>)>, StoreError> {
+    pub async fn top_rejected_buckets(&self, limit: usize) -> Result<Vec<ByClient>, StoreError> {
         let hour = self.seconds().await? / 3600;
         let mut read = redis::pipe();
         for operation in Operation::ALL {
@@ -982,19 +999,34 @@ impl Store {
             }
         }
         let hours: Vec<Vec<(String, u64)>> = self.query_all(&read).await?;
-        let merged = hours.chunks(2).map(|hours| {
-            let mut buckets: Vec<(String, u64)> = Vec::new();
-            for (bucket, count) in hours.iter().flatten() {
-                match buckets.iter_mut().find(|(known, _)| known == bucket) {
-                    Some((_, total)) => *total += count,
-                    None => buckets.push((bucket.clone(), *count)),
+        let of_operation = |hours: &[Vec<(String, u64)>]| largest(hours.concat(), limit);
+        let largest = hours.chunks(2).map(of_operation);
+        Ok(Operation::ALL.into_iter().zip(largest).collect())
+    }
+
+    /// The clients with the most requests in the current window, for each
+    /// operation. A global limit refuses whoever comes next, so the refusals
+    /// do not tell who used it up; these counters do.
+    pub async fn busiest_buckets(&self, limit: usize) -> Result<Vec<ByClient>, StoreError> {
+        let counters = self.scan_keys(&self.key("rate", "*:address:*")).await?;
+        let mut requests: Vec<Vec<(String, u64)>> = vec![Vec::new(); Operation::ALL.len()];
+        for page in counters.chunks(1000) {
+            let counts: Vec<Option<u64>> = self.query(redis::cmd("MGET").arg(page)).await?;
+            for (key, count) in page.iter().zip(counts) {
+                let name = &key[self.prefix.len() + "rate:".len()..];
+                let Some((counted_as, bucket)) = name.split_once(":address:") else {
+                    continue;
+                };
+                // Resolving counts under a second name while hardened.
+                let name = counted_as.trim_end_matches("_hardened");
+                let operation = Operation::ALL.iter().position(|known| known.name() == name);
+                if let (Some(operation), Some(count)) = (operation, count) {
+                    requests[operation].push((bucket.to_string(), count));
                 }
             }
-            buckets.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-            buckets.truncate(limit);
-            buckets
-        });
-        Ok(Operation::ALL.into_iter().zip(merged).collect())
+        }
+        let largest = requests.into_iter().map(|counts| largest(counts, limit));
+        Ok(Operation::ALL.into_iter().zip(largest).collect())
     }
 
     async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, StoreError> {
@@ -1011,6 +1043,21 @@ impl Store {
             }
         }
     }
+}
+
+/// Clients of one operation with a number each, the largest first.
+pub type ByClient = (Operation, Vec<(String, u64)>);
+
+/// Adds up the numbers of each client and keeps the clients with the most.
+fn largest(counts: Vec<(String, u64)>, limit: usize) -> Vec<(String, u64)> {
+    let mut totals: HashMap<String, u64> = HashMap::new();
+    for (bucket, count) in counts {
+        *totals.entry(bucket).or_default() += count;
+    }
+    let mut totals: Vec<_> = totals.into_iter().collect();
+    totals.sort_by_key(|(bucket, total)| (Reverse(*total), bucket.clone()));
+    totals.truncate(limit);
+    totals
 }
 
 #[cfg(test)]

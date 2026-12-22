@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import {
   commitNote,
   PRESSURE_SERVER,
@@ -41,6 +43,13 @@ let occupiedBytes = 0
 // Number(…) also turns the shell's trailing newline into nothing.
 const valkeyNumber = async (...args: string[]) => Number(await valkeyCli(...args))
 const resolveShort = (code: string) => fetch(`${PRESSURE_SERVER}/api/short/${code}`)
+
+// The operator's tool, run where the runbook runs it: inside the app container.
+async function admin(...args: string[]): Promise<string> {
+  const compose = ['compose', '-f', 'docker-compose.dev.yaml', 'exec', '-T', 'pressure']
+  const { stdout } = await promisify(execFile)('docker', [...compose, 'nyanbin-admin', ...args])
+  return stdout
+}
 
 async function expectErrorBody(response: Response, status: number, code: string): Promise<void> {
   expect(response.status).toBe(status)
@@ -188,6 +197,21 @@ test('storage pressure brownout: large commits go first, then all commits', asyn
     textBytes: 64,
   })
   await expectErrorBody(refusedCommit, 507, 'storage_pressure')
+})
+
+test('the operator tool shows how full the budget is and repairs the ledger', async () => {
+  // The test above filled it to 98% or a little more.
+  const stats = await admin('stats')
+  expect(stats).toContain(`storage_bytes=${occupiedBytes}\nstorage_budget_bytes=${STORAGE_BUDGET}\n`)
+  expect(stats).toMatch(/^storage_used_percent=9[89]$/m)
+  expect(stats).toMatch(/^storage_measured=true$/m)
+
+  // One note the ledger has lost, and one entry whose note was deleted by hand.
+  const stray = 'n'.repeat(32)
+  await valkeyCli('ZREM', `${PREFIX}:meter:expiry`, committed[0].id)
+  await valkeyCli('ZADD', `${PREFIX}:meter:expiry`, String(Date.now() + 3_600_000), stray)
+  await valkeyCli('HSET', `${PREFIX}:meter:sizes`, stray, '5000')
+  expect((await admin('resync')).trim()).toBe(`storage bytes=${occupiedBytes} notes=${committed.length}`)
 })
 
 test('writes_off switch disables reserve and recovers when cleared', async () => {

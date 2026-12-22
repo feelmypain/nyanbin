@@ -44,6 +44,9 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(9);
 /// Bound on one storage-ledger maintenance pass.
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How soon a first pass that failed is repeated. Each further failure
+/// doubles the pause, up to the normal interval.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() {
@@ -68,7 +71,10 @@ async fn run() -> Result<(), String> {
         store,
         frontend,
     });
-    spawn_meter_resync(state.clone());
+    // The ledger only serves the storage guard.
+    if state.config.storage_budget_bytes != 0 {
+        tokio::spawn(keep_ledger(state.clone()));
+    }
 
     let commit = put(note::commit.layer(DefaultBodyLimit::max(body_limit)));
     let limited = |operation, route: MethodRouter<Arc<AppState>>| {
@@ -251,33 +257,56 @@ async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Bod
         .respond(request.method(), path, request.headers())
 }
 
+/// Where the storage ledger stands with this server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ledger {
+    /// No full pass has succeeded since the start, so notes may be missing
+    /// from it. The next try, should this one fail, comes after the pause.
+    Unmeasured { pause: Duration },
+    /// It holds every note. Each change to a note keeps it that way, and
+    /// what may drift is only the total.
+    Measured,
+}
+
+impl Ledger {
+    /// The state after a pass, and how long to wait for the next one.
+    fn after(self, succeeded: bool, interval: Duration) -> (Self, Duration) {
+        match self {
+            Self::Unmeasured { pause } if !succeeded => {
+                let pause = pause.min(interval);
+                (Self::Unmeasured { pause: pause * 2 }, pause)
+            }
+            _ => (Self::Measured, interval),
+        }
+    }
+}
+
 /// Keeps the storage ledger in step with the stored notes. Expired notes are
 /// already released on every commit, so this only repairs what drifted.
-/// Skipped when the budget is disabled.
-fn spawn_meter_resync(state: Arc<AppState>) {
-    if state.config.storage_budget_bytes == 0 {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(state.config.meter_resync_interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // At startup, a full pass: it enters notes the ledger is missing and
-        // re-measures the rest. It is repeated until it succeeds once.
-        // Errors are tolerated and never logged; the next tick retries.
-        loop {
-            // The first tick fires immediately.
-            ticker.tick().await;
-            let pass = timeout(MAINTENANCE_TIMEOUT, state.store.resync_meter());
-            if matches!(pass.await, Ok(Ok(_))) {
-                break;
+async fn keep_ledger(state: Arc<AppState>) {
+    let first = Ledger::Unmeasured { pause: FIRST_RETRY };
+    let mut ledger = first;
+    loop {
+        let store = &state.store;
+        let pass = async {
+            match ledger {
+                // Unless Valkey has lost its data since, or a resync by hand
+                // broke off.
+                Ledger::Measured if store.is_measured().await? => store.recount_meter().await,
+                // Enters notes the ledger is missing and re-measures the rest.
+                _ => store.resync_meter().await,
             }
+        };
+        let succeeded = matches!(timeout(MAINTENANCE_TIMEOUT, pass).await, Ok(Ok(_)));
+        if ledger == first && !succeeded {
+            eprintln!(
+                "warning: could not measure the stored notes; until a retry succeeds, the storage guard may count too few of them (see storage_measured in nyanbin-admin stats)"
+            );
         }
-        // From then on, each pass re-sums the meter from the ledger.
-        loop {
-            ticker.tick().await;
-            let _ = timeout(MAINTENANCE_TIMEOUT, state.store.recount_meter()).await;
-        }
-    });
+        let (next, pause) = ledger.after(succeeded, state.config.meter_resync_interval);
+        ledger = next;
+        sleep(pause).await;
+    }
 }
 
 async fn api_not_found() -> ApiError {
@@ -295,4 +324,31 @@ async fn method_not_allowed() -> ApiError {
         "method_not_allowed",
         "Method not allowed",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_first_pass_is_repeated_soon_and_then_less_often() {
+        let interval = Duration::from_secs(60);
+        let mut ledger = Ledger::Unmeasured { pause: FIRST_RETRY };
+        let mut pauses = Vec::new();
+        for _ in 0..100 {
+            let (next, pause) = ledger.after(false, interval);
+            ledger = next;
+            pauses.push(pause.as_secs());
+        }
+        assert_eq!(pauses[..6], [5, 10, 20, 40, 60, 60]);
+        assert_eq!(pauses[99], 60);
+        assert_eq!(ledger.after(true, interval), (Ledger::Measured, interval));
+    }
+
+    #[test]
+    fn a_measured_ledger_stays_measured_when_a_recount_fails() {
+        let interval = Duration::from_secs(60);
+        let measured = Ledger::Measured;
+        assert_eq!(measured.after(false, interval), (measured, interval));
+    }
 }

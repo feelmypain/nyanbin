@@ -55,17 +55,8 @@ Tune to instance size; these are sane starting points:
 | 5xx ratio at the edge or origin | Warn > 1% of requests over 5 minutes |
 | `/api/ready` | Page on any failing probe |
 
-## Kill-switch reference
+## Kill switches
 
-All switches are Valkey-backed and take effect immediately without redeploy or restart. A switch is on while its key holds `1`; any other value counts as off:
-
-| Switch | Effect | Typical trigger |
-| --- | --- | --- |
-| `writes_off` | Reserve and commit → `503 writes_disabled` | Storage exhaustion, active incident |
-| `writes_small_only` | Large commits → `507 storage_pressure` | Write flood, ≥ 90% occupancy pre-emption |
-| `short_off` | Short create and resolve → `503 short_disabled` | Persistent short-code enumeration |
-| `resolve_hardened` | Short-resolve per-client and global limits cut to a tenth | Auto-arms for ten minutes on miss-ratio spikes; a manual hold stays until switched off |
-
-Toggle with `nyanbin-admin switch <name> on|off` inside the app container. Reads, reveals, deletes, and existing password links keep working under every switch except a full Valkey outage.
+The README lists [the switches and what each of them refuses](../../README.md#nyanbin-admin). They are Valkey-backed and take effect immediately without redeploy or restart. A switch is on while its key holds `1`; any other value counts as off. Reads, reveals, deletes, and existing password links keep working under every switch except a full Valkey outage.
 
 Switches, blocks and limits save storage, not bandwidth: the app reads a refused upload to its end, up to 24 MiB, because its sender would not see the answer otherwise. A refused client that sends less than 64 kbit/s is cut off: within a minute at half that speed or less, and later the closer it gets to it.

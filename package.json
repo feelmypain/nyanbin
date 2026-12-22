@@ -13,7 +13,7 @@
     "openapi:lint": "npx --yes @redocly/cli@2.4.0 lint packages/backend/openapi.json",
     "check": "pnpm --filter nyanbin build && pnpm --recursive --if-present run check",
     "test": "playwright test",
-    "test:local": "playwright test --project=chromium",
+    "test:local": "playwright test --project=node --project=chromium",
     "test:prepare": "pnpm --filter nyanbin build && pnpm run docker:build && pnpm run test:install-browsers",
     "test:install-browsers": "playwright install"
   },

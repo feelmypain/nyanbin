@@ -61,7 +61,7 @@ Some variables change where things run. All of them are optional:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NYANBIN_VALKEY_PORT` | `6380` | Port of Valkey in development. `NYANBIN_REDIS_URL` has to name the same port |
-| `NYANBIN_E2E_URL` | `http://127.0.0.1:3000` | The app that the end-to-end tests use |
+| `NYANBIN_E2E_URL` | `http://127.0.0.1:3000` | The app that the end-to-end tests use. If you set it, they start nothing in Docker, and they skip what needs Valkey or the next two services, unless you also set `NYANBIN_E2E_OPS_URL` |
 | `NYANBIN_E2E_OPS_URL` | `http://127.0.0.1:3001` | The same with low rate limits and CORS |
 | `NYANBIN_E2E_PRESSURE_URL` | `http://127.0.0.1:3002` | The same with a small storage budget |
 | `PLAYWRIGHT_REUSE_SERVER` | not set | `1` lets the tests use services that already run, even if `CI` is set |

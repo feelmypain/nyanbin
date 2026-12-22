@@ -1,15 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, relative } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const runJson = (command, args) => JSON.parse(execFileSync(command, args, {
-  cwd: root,
-  encoding: 'utf8',
-  maxBuffer: 64 * 1024 * 1024,
-}))
 
 const rows = []
 const add = (name, version, license, ecosystem, source) => {
@@ -19,22 +15,32 @@ const add = (name, version, license, ecosystem, source) => {
   rows.push({ name, version, license, ecosystem, source })
 }
 
-const pnpmLicenses = runJson('pnpm', ['licenses', 'list', '--prod', '--long', '--json'])
-for (const entries of Object.values(pnpmLicenses)) {
-  for (const entry of entries) {
-    for (const version of entry.versions) {
-      const source = `https://www.npmjs.com/package/${entry.name}/v/${version}`
-      add(entry.name, version, entry.license, 'pnpm', source)
-    }
+// Follows `dependencies` only. `pnpm licenses list --prod` follows peer dependencies too, and those
+// of SvelteKit lead to Vite and its native binaries, which do not ship and differ by platform.
+const seen = new Set()
+const visitDependencies = (manifest) => {
+  const { dependencies = {} } = JSON.parse(readFileSync(manifest, 'utf8'))
+  for (const [dependency, range] of Object.entries(dependencies)) {
+    if (range.startsWith('workspace:')) continue
+    const wanted = `${dependency}/package.json`
+    const found = createRequire(manifest).resolve.paths(wanted).map((path) => join(path, wanted)).find((path) => existsSync(path))
+    if (!found) throw new Error(`${dependency} is not installed; run pnpm install`)
+    const installed = realpathSync(found)
+    if (seen.has(installed)) continue
+    seen.add(installed)
+    const { name, version, license } = JSON.parse(readFileSync(installed, 'utf8'))
+    add(name, version, license, 'pnpm', `https://www.npmjs.com/package/${name}/v/${version}`)
+    visitDependencies(installed)
   }
 }
+for (const project of ['packages/cli', 'packages/frontend']) visitDependencies(join(root, project, 'package.json'))
 
 for (const platform of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl']) {
-  const cargo = runJson('cargo', [
+  const cargo = JSON.parse(execFileSync('cargo', [
     'metadata', '--locked', '--format-version', '1',
     '--filter-platform', platform,
     '--manifest-path', 'packages/backend/Cargo.toml',
-  ])
+  ], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
   const rootCrate = cargo.resolve.root
   const packageById = new Map(cargo.packages.map((pkg) => [pkg.id, pkg]))
   const nodeById = new Map(cargo.resolve.nodes.map((node) => [node.id, node]))
@@ -58,6 +64,8 @@ for (const platform of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl
   }
 }
 
+// Git may check the file out with other line endings; the hash is that of the committed file.
+const favicon = readFileSync(join(root, 'packages/frontend/static/favicon.svg'), 'utf8').replaceAll('\r\n', '\n')
 const bundledAssets = [
   {
     name: 'Atkinson Hyperlegible font files',
@@ -73,7 +81,7 @@ const bundledAssets = [
   },
   {
     name: 'Nyanbin favicon',
-    version: `sha256:${createHash('sha256').update(readFileSync(join(root, 'packages/frontend/static/favicon.svg'))).digest('hex')}`,
+    version: `sha256:${createHash('sha256').update(favicon).digest('hex')}`,
     license: 'MIT',
     source: 'packages/frontend/static/favicon.svg',
   },

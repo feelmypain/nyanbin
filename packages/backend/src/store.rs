@@ -1065,10 +1065,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_script_that_valkey_does_not_know_is_sent_in_the_way_that_works() {
-        // A full Valkey 9.2, and a user whose ACL forbids `EVAL`.
+        // A full Valkey 9.2, a user whose ACL forbids `EVAL`, and a
+        // configuration that switched it off.
         for (eval, load) in [
             ("+PONG\r\n", "-OOM command not allowed\r\n"),
             ("-NOPERM User nya has no permissions\r\n", "+hash\r\n"),
+            ("-ERR unknown command 'EVAL', with args\r\n", "+hash\r\n"),
         ] {
             let store = store_that_answers(eval, load).await;
             assert_eq!(store.check().await, Ok(()), "{eval}");

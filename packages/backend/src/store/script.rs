@@ -2,7 +2,7 @@
 //! once, and knows it by its hash from then on.
 
 use redis::{
-    Cmd, ErrorKind, FromRedisValue, RedisResult, ServerErrorKind, ToRedisArgs,
+    Cmd, ErrorKind, FromRedisValue, RedisError, RedisResult, ServerErrorKind, ToRedisArgs,
     aio::ConnectionManager,
 };
 use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
@@ -62,16 +62,16 @@ impl Call {
     ) -> RedisResult<T> {
         let known = self.command("EVALSHA", &self.script.hash);
         let answer = known.query_async(connection).await;
-        if !refused(&answer, ServerErrorKind::NoScript) {
+        if !matches!(&answer, Err(error) if error.kind() == NO_SCRIPT) {
             return answer;
         }
         let whole = self.command("EVAL", &self.script.source);
         let answer = whole.query_async(connection).await;
-        if !refused(&answer, ServerErrorKind::NoPerm) {
+        if !matches!(&answer, Err(error) if switched_off(error)) {
             return answer;
         }
-        // An ACL can allow this way alone. It is the last one, because Valkey
-        // 9.2 no longer takes it once its memory is full.
+        // The last way, because Valkey 9.2 no longer takes it once its memory
+        // is full.
         let mut load = redis::cmd("SCRIPT");
         load.arg("LOAD").arg(&self.script.source);
         load.exec_async(connection).await?;
@@ -79,6 +79,12 @@ impl Call {
     }
 }
 
-fn refused<T>(answer: &RedisResult<T>, kind: ServerErrorKind) -> bool {
-    matches!(answer, Err(error) if error.kind() == ErrorKind::Server(kind))
+const NO_SCRIPT: ErrorKind = ErrorKind::Server(ServerErrorKind::NoScript);
+const NO_PERMISSION: ErrorKind = ErrorKind::Server(ServerErrorKind::NoPerm);
+
+/// Whether a command is forbidden to this user by an ACL, or missing because
+/// the configuration of Valkey renamed it. Either way, nothing has run.
+fn switched_off(error: &RedisError) -> bool {
+    let unknown = |detail: &str| detail.starts_with("unknown command");
+    error.kind() == NO_PERMISSION || error.detail().is_some_and(unknown)
 }

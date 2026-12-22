@@ -121,7 +121,7 @@
 	.lead { color: var(--ink-soft); font-size: var(--text-lg); }
 	section { margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--border); }
 	section h2 { margin-bottom: var(--space-2); font-size: var(--text-xl); }
-	section h3 { margin-block: var(--space-4) var(--space-2); font-size: var(--text-md, 1rem); }
+	section h3 { margin-block: var(--space-4) var(--space-2); font-size: var(--text-md); }
 	section p + p { margin-top: var(--space-3); }
 	.method { display: inline-block; padding: .1rem var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-accent); color: var(--accent-700); font-family: var(--font-mono); font-size: var(--text-sm); vertical-align: middle; }
 	.path { font-size: var(--text-lg); word-break: break-all; }

@@ -47,7 +47,7 @@
 		<label><span class="sr-only">{$t('locale.label')}</span><select value={$locale} onchange={changeLocale}>{#each Object.entries(LANGUAGES) as [option, name]}<option value={option}>{name}</option>{/each}</select></label>
 	</nav>
 </header>
-<dialog bind:this={dialog} aria-labelledby="leave-title" data-testid="leave-dialog" onclose={() => leaving.stay()}>
+<dialog class="panel" bind:this={dialog} aria-labelledby="leave-title" data-testid="leave-dialog" onclose={() => leaving.stay()}>
 	{#if loss}
 		<span class="dialog-cat" aria-hidden="true">/ᐠ｡ꞈ｡ᐟ\</span>
 		<h2 id="leave-title">{$t(`leave.${loss}.title`)}</h2>
@@ -68,10 +68,10 @@
 	.head { fill: var(--surface-strong); stroke: var(--accent-700); stroke-width: 3; stroke-linejoin: round; }
 	.face { fill: none; stroke: var(--accent-700); stroke-width: 3; stroke-linecap: round; }
 	nav { display: flex; align-items: center; gap: var(--space-4); }
-	nav a { display: inline-flex; align-items: center; min-height: 2.75rem; padding-inline: var(--space-3); border-radius: 99rem; color: var(--accent-700); font-weight: 700; text-decoration: none; transition: background var(--duration-ui) var(--ease-out); }
+	nav a { display: inline-flex; align-items: center; min-height: 2.75rem; padding-inline: var(--space-3); border-radius: 99rem; font-weight: 700; text-decoration: none; transition: background var(--duration-ui) var(--ease-out); }
 	nav a:hover { background: var(--surface-accent); text-decoration: underline; }
 	nav select { min-height: 2.75rem; width: auto; padding: var(--space-2) var(--space-3); padding-inline-end: 2.4rem; }
-	dialog { width: min(26rem, calc(100vw - 2 * var(--space-4))); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-panel); }
+	dialog { width: min(26rem, calc(100vw - 2 * var(--space-4))); padding: var(--space-5); color: var(--ink); }
 	dialog::backdrop { background: color-mix(in srgb, var(--ink) 42%, transparent); backdrop-filter: blur(2px); }
 	.dialog-cat { display: block; margin-bottom: var(--space-2); color: var(--accent-600); font: 700 var(--text-xl)/1 var(--font-mono); }
 	dialog h2 { margin-bottom: var(--space-3); font-size: var(--text-xl); }

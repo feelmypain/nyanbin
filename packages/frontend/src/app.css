@@ -19,7 +19,7 @@
 	color-scheme: light;
 	--font-display: 'M PLUS Rounded 1c', 'Arial Rounded MT Bold', sans-serif;
 	--font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
-	--text-xs: .75rem; --text-sm: .875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.5rem; --text-2xl: clamp(1.75rem, 5vw, 2.5rem);
+	--text-sm: .875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.5rem; --text-2xl: clamp(1.75rem, 5vw, 2.5rem);
 	--space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem; --space-5: 1.5rem; --space-6: 2rem; --space-7: 3rem;
 	--canvas: #f5f9ff; --surface: #fcfdff; --surface-accent: #edf5ff; --surface-strong: #dbeaff;
 	--ink: #13213b; --ink-soft: #334765; --ink-muted: #4a6280;

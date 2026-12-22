@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { locale, t } from '$lib/i18n'
 	import { formatBytes, safeFilename, showBlob } from '$lib/utils'
+	import { PICTURES } from './FilePreview.svelte'
 	interface Props { files: readonly File[]; onremove: (file: File) => void }
 	let { files, onremove }: Props = $props()
-	const PICTURES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp'])
 </script>
 {#if files.length}
 	<section aria-labelledby="attachments-title">

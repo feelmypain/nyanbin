@@ -1,266 +1,145 @@
 /**
- * Build-time transformation of the machine-readable OpenAPI document into the
- * static structures rendered by the /docs/api page. It runs at build time only.
+ * Turns the OpenAPI document into what the /docs/api page shows. This runs while building, so
+ * neither the document nor this code is part of the app.
  */
-import specJson from '../../../../backend/openapi.json'
+import document from '../../../../backend/openapi.json'
 
-type SchemaObject = {
-	$ref?: string
+const METHODS = ['get', 'post', 'put', 'delete'] as const
+
+// The document, as far as the page shows it.
+type Ref = { $ref?: string; description?: string }
+type Schema = Ref & {
 	type?: string | string[]
 	format?: string
-	description?: string
-	properties?: Record<string, SchemaObject>
+	properties?: Record<string, Schema>
 	required?: string[]
-	items?: SchemaObject
-	enum?: Array<string | number>
+	items?: Schema
+	enum?: string[]
 	const?: string | number
-	minimum?: number
-	maximum?: number
+	pattern?: string
 	minLength?: number
 	maxLength?: number
-	pattern?: string
 	default?: unknown
 	'x-docs-hidden'?: boolean
 }
+type Body = { content?: { 'application/json'?: { schema: Schema } } }
+type Parameter = Ref & { name: string; schema: Schema }
+type Answer = Ref & Body & { headers?: Record<string, Ref> }
+type Operation = { summary: string; description?: string; requestBody?: Body; responses: Record<string, Answer> }
+type PathItem = { parameters?: Ref[] } & Partial<Record<(typeof METHODS)[number], Operation>>
 
-type ParameterObject = {
-	$ref?: string
-	name?: string
-	in?: string
-	required?: boolean
-	description?: string
-	schema?: SchemaObject
+/** What a reference leads to. Anything else is itself. */
+function resolve<Value extends Ref>(value: Value): Value {
+	if (!value.$ref) return value
+	return value.$ref
+		.slice('#/'.length)
+		.split('/')
+		.reduce((tree: any, name) => tree[name], document)
 }
 
-type MediaObject = { schema?: SchemaObject }
+const singleLine = (text = '') => text.replace(/\s+/g, ' ').trim()
 
-type ResponseObject = {
-	$ref?: string
-	description?: string
-	content?: Record<string, MediaObject>
-	headers?: Record<string, unknown>
-}
-
-type OperationObject = {
-	operationId?: string
-	summary?: string
-	description?: string
-	requestBody?: { description?: string; content?: Record<string, MediaObject> }
-	responses?: Record<string, ResponseObject>
-	parameters?: ParameterObject[]
-}
-
-type PathItemObject = { parameters?: ParameterObject[] } & Partial<
-	Record<'get' | 'put' | 'post' | 'delete' | 'patch', OperationObject>
->
-
-type OpenApiDocument = {
-	info: { title: string; version: string; summary?: string }
-	paths: Record<string, PathItemObject>
-	components?: {
-		schemas?: Record<string, SchemaObject>
-		responses?: Record<string, ResponseObject>
-		parameters?: Record<string, ParameterObject>
-	}
-}
-
-const spec = specJson as unknown as OpenApiDocument
-
-function resolve<T extends { $ref?: string }>(value: T): T {
-	const ref = value.$ref
-	if (!ref) return value
-	const segments = ref.replace(/^#\//, '').split('/')
-	let cursor: unknown = spec
-	for (const segment of segments) {
-		if (typeof cursor !== 'object' || cursor === null) return value
-		cursor = (cursor as Record<string, unknown>)[segment]
-	}
-	return (cursor as T) ?? value
-}
-
-function refName(ref: string | undefined): string {
-	if (!ref) return ''
-	const index = ref.lastIndexOf('/')
-	return index === -1 ? ref : ref.slice(index + 1)
-}
-
-function singleLine(text: string | undefined): string {
-	return (text ?? '').replace(/\s+/g, ' ').trim()
-}
-
-function typeLabel(schema: SchemaObject): string {
-	if (schema.$ref) return refName(schema.$ref)
+function typeLabel(schema: Schema): string {
+	if (schema.$ref) return schema.$ref.slice(schema.$ref.lastIndexOf('/') + 1)
 	if (schema.const !== undefined) return JSON.stringify(schema.const)
-	const base = Array.isArray(schema.type) ? schema.type.join(' | ') : (schema.type ?? 'any')
-	if (base === 'array' && schema.items) return `array<${typeLabel(schema.items)}>`
-	return schema.format ? `${base} (${schema.format})` : base
+	if (schema.items) return `array<${typeLabel(schema.items)}>`
+	const type = [schema.type].flat().join(' | ')
+	return schema.format ? `${type} (${schema.format})` : type
 }
 
-function constraintNotes(schema: SchemaObject): string {
-	const notes: string[] = []
-	if (schema.enum) notes.push(`One of: ${schema.enum.map((value) => `\`${value}\``).join(', ')}.`)
-	if (schema.pattern) notes.push(`Pattern \`${schema.pattern}\`.`)
-	if (schema.minLength !== undefined && schema.minLength === schema.maxLength) notes.push(`Exactly ${schema.minLength} characters.`)
-	if (schema.default !== undefined) notes.push(`Default ${JSON.stringify(schema.default)}.`)
-	return notes.join(' ')
-}
+/** The description, and the rules that the schema adds to it. */
+const describe = (description: string | undefined, schema: Schema) =>
+	[
+		singleLine(description),
+		schema.enum && `One of: ${schema.enum.map((value) => `\`${value}\``).join(', ')}.`,
+		schema.pattern && `Pattern \`${schema.pattern}\`.`,
+		schema.minLength !== undefined && schema.minLength === schema.maxLength && `Exactly ${schema.minLength} characters.`,
+		schema.default !== undefined && `Default ${JSON.stringify(schema.default)}.`,
+	]
+		.filter(Boolean)
+		.join(' ')
 
-export type SchemaRow = {
-	name: string
-	depth: number
-	type: string
-	required: boolean
-	description: string
-}
+type SchemaRow = { name: string; depth: number; type: string; required: boolean; description: string }
 
-function schemaRows(schema: SchemaObject, depth = 0, seen: readonly string[] = []): SchemaRow[] {
-	const ref = schema.$ref
-	if (ref && seen.includes(ref)) return []
-	const resolved = resolve(schema)
-	const rows: SchemaRow[] = []
-	const required = resolved.required ?? []
-	for (const [name, property] of Object.entries(resolved.properties ?? {})) {
-		if (property['x-docs-hidden']) continue
+function schemaRows(schema: Schema, depth = 0): SchemaRow[] {
+	const { properties = {}, required = [] } = resolve(schema)
+	return Object.entries(properties).flatMap(([name, property]) => {
+		if (property['x-docs-hidden']) return []
 		const target = resolve(property)
-		const description = [singleLine(property.description ?? target.description), constraintNotes(target)]
-			.filter(Boolean)
-			.join(' ')
-		rows.push({ name, depth, type: typeLabel(property), required: required.includes(name), description })
-		if (target.properties) {
-			rows.push(...schemaRows(property, depth + 1, ref ? [...seen, ref] : seen))
-		}
-	}
-	return rows
-}
-
-export type SchemaDoc = {
-	label: string
-	description: string
-	rows: SchemaRow[]
-}
-
-function schemaDoc(schema: SchemaObject | undefined): SchemaDoc | undefined {
-	if (!schema) return undefined
-	const resolved = resolve(schema)
-	return {
-		label: schema.$ref ? refName(schema.$ref) : typeLabel(resolved),
-		description: singleLine(resolved.description),
-		rows: schemaRows(schema),
-	}
-}
-
-export type ParamRow = {
-	name: string
-	type: string
-	description: string
-}
-
-export type ResponseDoc = {
-	status: string
-	description: string
-	schema?: SchemaDoc
-	retryAfter: boolean
-}
-
-export type OperationDoc = {
-	method: string
-	path: string
-	anchor: string
-	summary: string
-	description: string
-	params: ParamRow[]
-	request?: SchemaDoc
-	responses: ResponseDoc[]
-}
-
-function paramRows(parameters: ParameterObject[] | undefined): ParamRow[] {
-	return (parameters ?? []).map((parameter) => {
-		const resolved = resolve(parameter)
-		const schema = resolved.schema ? resolve(resolved.schema) : undefined
-		return {
-			name: resolved.name ?? '',
-			type: schema ? typeLabel(schema) : 'string',
-			description: [singleLine(resolved.description), schema ? constraintNotes(schema) : '']
-				.filter(Boolean)
-				.join(' '),
-		}
+		const description = describe(property.description ?? target.description, target)
+		return [{ name, depth, type: typeLabel(property), required: required.includes(name), description }, ...schemaRows(target, depth + 1)]
 	})
 }
 
-function responseDocs(responses: Record<string, ResponseObject> | undefined): ResponseDoc[] {
-	return Object.entries(responses ?? {}).map(([status, response]) => {
-		const resolved = resolve(response)
-		return {
-			status,
-			description: singleLine(resolved.description),
-			schema: schemaDoc(resolved.content?.['application/json']?.schema),
-			retryAfter: Boolean(resolved.headers && 'Retry-After' in resolved.headers),
-		}
-	})
+function bodyDoc(body: Body | undefined) {
+	const schema = body?.content?.['application/json']?.schema
+	return schema && { label: typeLabel(schema), description: singleLine(resolve(schema).description), rows: schemaRows(schema) }
 }
+export type SchemaDoc = NonNullable<ReturnType<typeof bodyDoc>>
 
-const METHODS = ['get', 'post', 'put', 'delete', 'patch'] as const
+const paths: Record<string, PathItem> = document.paths
 
-export const operations: OperationDoc[] = Object.entries(spec.paths).flatMap(([path, item]) =>
+export const operations = Object.entries(paths).flatMap(([path, item]) =>
 	METHODS.flatMap((method) => {
 		const operation = item[method]
 		if (!operation) return []
-		return [
-			{
-				method: method.toUpperCase(),
-				path,
-				anchor: `${method}-${path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`,
-				summary: singleLine(operation.summary),
-				description: singleLine(operation.description),
-				params: paramRows([...(item.parameters ?? []), ...(operation.parameters ?? [])]),
-				request: schemaDoc(operation.requestBody?.content?.['application/json']?.schema),
-				responses: responseDocs(operation.responses),
-			},
-		]
-	}),
+		return {
+			method: method.toUpperCase(),
+			path,
+			anchor: `${method}-${path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`,
+			summary: singleLine(operation.summary),
+			description: singleLine(operation.description),
+			params: (item.parameters ?? []).map((parameter) => {
+				const { name, description, schema } = resolve(parameter as Parameter)
+				return { name, type: typeLabel(schema), description: describe(description, schema) }
+			}),
+			request: bodyDoc(operation.requestBody),
+			responses: Object.entries(operation.responses).map(([status, response]) => {
+				const answer = resolve(response)
+				return {
+					status,
+					description: singleLine(answer.description),
+					schema: bodyDoc(answer),
+					retryAfter: 'Retry-After' in (answer.headers ?? {}),
+				}
+			}),
+		}
+	})
 )
 
-export type ErrorCodeRow = {
-	code: string
-	status: string
-	meaning: string
+const ERRORS: Record<string, [status: number, meaning: string]> = {
+	invalid_request: [400, 'The request violates the API schema.'],
+	invalid_json: [400, 'The body is not valid JSON matching the API schema.'],
+	payload_too_large: [413, 'The body exceeds the instance size limit.'],
+	invalid_id: [400, 'The note ID is not 32 base62 characters.'],
+	invalid_lifecycle: [400, 'The requested expiry or read limit is outside the instance limits.'],
+	invalid_envelope: [400, 'The envelope is not canonical protocol v1 data.'],
+	invalid_delete_token: [403, 'The delete capability is missing or wrong.'],
+	invalid_short_code: [400, 'The short code is not 6 digits.'],
+	reservation_not_found: [404, 'The reservation expired or never existed; reserve again.'],
+	reservation_mismatch: [409, 'The commit does not match the reservation, or the note already exists.'],
+	note_not_found: [404, 'The note expired, was consumed, or never existed.'],
+	route_not_found: [404, 'No such API route.'],
+	method_not_allowed: [405, 'The route exists but not for this HTTP method.'],
+	rate_limited: [429, 'Too many requests or hourly upload bytes; honor the Retry-After header.'],
+	short_link_requires_password: [409, 'Short links exist only for password-protected notes.'],
+	short_code_space_exhausted: [503, 'No short code could be allocated; retry later.'],
+	id_space_exhausted: [503, 'No note ID could be reserved; retry later.'],
+	storage_unavailable: [503, 'The backing store is temporarily unreachable.'],
+	storage_pressure: [507, 'The instance is near its storage budget; retry later or with a smaller note.'],
+	writes_disabled: [503, 'The operator has temporarily paused note creation.'],
+	short_disabled: [503, 'The operator has temporarily disabled short links.'],
+	internal_error: [500, 'Unexpected server-side failure.'],
 }
 
-const ERROR_STATUS: Record<string, { status: string; meaning: string }> = {
-	invalid_request: { status: '400', meaning: 'The request violates the API schema.' },
-	invalid_json: { status: '400', meaning: 'The body is not valid JSON matching the API schema.' },
-	payload_too_large: { status: '413', meaning: 'The body exceeds the instance size limit.' },
-	invalid_id: { status: '400', meaning: 'The note ID is not 32 base62 characters.' },
-	invalid_lifecycle: { status: '400', meaning: 'The requested expiry or read limit is outside the instance limits.' },
-	invalid_envelope: { status: '400', meaning: 'The envelope is not canonical protocol v1 data.' },
-	invalid_delete_token: { status: '403', meaning: 'The delete capability is missing or wrong.' },
-	invalid_short_code: { status: '400', meaning: 'The short code is not 6 digits.' },
-	reservation_not_found: { status: '404', meaning: 'The reservation expired or never existed; reserve again.' },
-	reservation_mismatch: { status: '409', meaning: 'The commit does not match the reservation, or the note already exists.' },
-	note_not_found: { status: '404', meaning: 'The note expired, was consumed, or never existed.' },
-	route_not_found: { status: '404', meaning: 'No such API route.' },
-	method_not_allowed: { status: '405', meaning: 'The route exists but not for this HTTP method.' },
-	rate_limited: { status: '429', meaning: 'Too many requests or hourly upload bytes; honor the Retry-After header.' },
-	short_link_requires_password: { status: '409', meaning: 'Short links exist only for password-protected notes.' },
-	short_code_space_exhausted: { status: '503', meaning: 'No short code could be allocated; retry later.' },
-	id_space_exhausted: { status: '503', meaning: 'No note ID could be reserved; retry later.' },
-	storage_unavailable: { status: '503', meaning: 'The backing store is temporarily unreachable.' },
-	storage_pressure: { status: '507', meaning: 'The instance is near its storage budget; retry later or with a smaller note.' },
-	writes_disabled: { status: '503', meaning: 'The operator has temporarily paused note creation.' },
-	short_disabled: { status: '503', meaning: 'The operator has temporarily disabled short links.' },
-	internal_error: { status: '500', meaning: 'Unexpected server-side failure.' },
-}
-
-export const errorCodes: ErrorCodeRow[] = (
-	(spec.components?.schemas?.Error?.properties?.code?.enum ?? []) as string[]
-).map((code) => ({
-	code,
-	status: ERROR_STATUS[code]?.status ?? '—',
-	meaning: ERROR_STATUS[code]?.meaning ?? '',
-}))
+export const errorCodes = document.components.schemas.Error.properties.code.enum.map((code) => {
+	if (!ERRORS[code]) throw new Error(`the API document has an error code that is not explained here: ${code}`)
+	const [status, meaning] = ERRORS[code]
+	return { code, status, meaning }
+})
 
 export const apiInfo = {
-	title: spec.info.title,
-	version: spec.info.version,
-	summary: singleLine(spec.info.summary),
+	title: document.info.title,
+	version: document.info.version,
+	summary: singleLine(document.info.summary),
 }

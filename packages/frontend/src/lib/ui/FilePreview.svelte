@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import type { PrivateFile } from 'nyanbin/shared'
-	const PICTURES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp'])
+	export const PICTURES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp'])
 	const TEXTS = new Set(['text/plain', 'text/csv', 'application/json'])
 	const MAX_TEXT_BYTES = 1_000_000
 	/** Only what cannot run anything is shown in the page. */

@@ -1,14 +1,17 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { getFileChecksum } from './files'
 import {
+  createAPI,
   decodeBase64Url,
   encryptPayload,
   generateSecret,
   hashDeleteToken,
   PROTOCOL_VERSION,
+  sealNote,
   type PrivatePayload,
+  type SealedNote,
 } from '../packages/cli/src/shared/shared'
 
 const exec = promisify(execFile)
@@ -16,9 +19,17 @@ export const SERVER = process.env.NYANBIN_E2E_URL ?? 'http://127.0.0.1:3000'
 export const OPS_SERVER = process.env.NYANBIN_E2E_OPS_URL ?? 'http://127.0.0.1:3001'
 export const PRESSURE_SERVER = process.env.NYANBIN_E2E_PRESSURE_URL ?? 'http://127.0.0.1:3002'
 
+/** Skips a spec on another deployment, which has no side servers and keeps its store to itself. */
+const needsTestStack = () =>
+  test.skip(
+    Boolean(process.env.NYANBIN_E2E_URL) && !process.env.NYANBIN_E2E_OPS_URL,
+    'Needs the services of docker-compose.dev.yaml',
+  )
+
 // The Playwright webServer only waits for the primary app on :3000; specs targeting the
 // auxiliary compose services poll readiness themselves before exercising the API.
 export async function waitReady(server: string): Promise<void> {
+  needsTestStack()
   await expect
     .poll(
       async () => {
@@ -88,7 +99,24 @@ export async function commitNote(
   return { response, envelopeBytes: decodeBase64Url(envelope).length, requestBody }
 }
 
+/** Seals a note without a browser, for specs that are about opening it. */
+export async function seal(
+  options: Partial<PrivatePayload> & { expiresIn?: number; maxReads?: number; password?: string } = {},
+): Promise<SealedNote> {
+  const { expiresIn = 3600, maxReads = 1, password, ...content } = options
+  const payload: PrivatePayload = { kind: 'text', format: 'plain', text: 'Sealed for a spec.', files: [], ...content }
+  return sealNote(payload, { expiresIn, maxReads, password }, createAPI({ server: SERVER }))
+}
+
+/** The reveals that the server has left for a note: a number, or `gone` once the note has ended. */
+export async function readsLeft({ id }: { id: string }): Promise<number | 'gone'> {
+  const response = await fetch(`${SERVER}/api/notes/${id}`)
+  if (response.status === 404) return 'gone'
+  return (await response.json()).lifecycle.remainingReads
+}
+
 export async function valkeyCli(...args: string[]): Promise<string> {
+  needsTestStack()
   const { stdout } = await exec(
     'docker',
     ['compose', '-f', 'docker-compose.dev.yaml', 'exec', '-T', 'valkey', 'valkey-cli', '--raw', ...args],

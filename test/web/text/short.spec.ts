@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
-import { checkLinkForText, createNoteSuccessfully, reveal } from '../../utils'
+import { checkLinkForText, createNoteSuccessfully } from '../../utils'
+import { about, hold, refuse } from '../support'
+
+const SHORT = '**/api/short/*'
 
 test.describe('web short links', () => {
   test('notes without a password cannot mint a short link', async ({ page }) => {
@@ -58,5 +61,28 @@ test.describe('web short links', () => {
   test('malformed short codes are rejected locally', async ({ page }) => {
     await page.goto('/s/12ab56')
     await expect(page.getByRole('heading', { name: /malformed/i })).toBeVisible()
+  })
+
+  test('a lookup says when to try again, and when short links are paused', async ({ page }) => {
+    await refuse(page, SHORT, 429, 'rate_limited', { 'retry-after': '60' })
+    await page.goto('/s/123456')
+    await expect(page.getByRole('alert')).toContainText('Try again in 1 minute.')
+    await page.unroute(SHORT)
+    await refuse(page, SHORT, 503, 'short_disabled')
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByRole('alert')).toContainText('paused short links')
+  })
+
+  test('a late lookup does not lead the visitor away from where they are', async ({ page }) => {
+    const release = await hold(page, SHORT, (route) => route.fulfill({ json: { id: 'A'.repeat(32) } }))
+    await page.goto('/s/123456')
+    await about(page).click()
+    await expect(page).toHaveURL(/\/about$/)
+    const answered = page.waitForResponse(SHORT)
+    release()
+    await answered
+    // Long enough for the page to follow the answer, if it still did.
+    await page.waitForTimeout(300)
+    await expect(page).toHaveURL(/\/about$/)
   })
 })

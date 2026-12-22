@@ -1,0 +1,84 @@
+import { expect, test, type Page } from '@playwright/test'
+import { reveal } from '../../utils'
+
+const text = (name: string, mimeType = 'text/plain') => ({ name, mimeType, buffer: Buffer.from(`content of ${name}`) })
+
+test('a file that can no longer be read is named, and removing it is enough', async ({ page }) => {
+  // Browsers fail like this once a picked file was changed, moved, or deleted.
+  await page.addInitScript(() => {
+    const read = Blob.prototype.arrayBuffer
+    Blob.prototype.arrayBuffer = function (this: File) {
+      return this.name === 'moved.txt' ? Promise.reject(new DOMException('Gone', 'NotReadableError')) : read.call(this)
+    }
+  })
+  await page.goto('/')
+  await page.getByTestId('file-upload').setInputFiles([text('fine.txt'), text('moved.txt')])
+  await page.getByTestId('create-button').click()
+  await expect(page.getByRole('alert')).toHaveText('“moved.txt” could not be read. Remove it and add it again.')
+  await page.getByTestId('remove-file-1').click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByTestId('create-button').click()
+  await expect(page.getByTestId('create-result')).toBeVisible()
+})
+
+test('a file type that the envelope does not take does not stop the note', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('file-upload').setInputFiles([text('a.txt', 'text/plain; charset=utf-8'), text('b.bin', 'strange')])
+  await page.getByTestId('create-button').click()
+  await reveal(page, await page.getByTestId('share-link').inputValue())
+  const files = page.getByTestId('revealed-files').getByRole('listitem')
+  await expect(files.nth(0)).toContainText('text/plain')
+  await expect(files.nth(1)).toContainText('application/octet-stream')
+})
+
+test('a file dropped anywhere on the page becomes an attachment', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByTestId('field-expiry')).toBeEnabled()
+  await page.getByRole('heading', { level: 1 }).dispatchEvent('drop', {
+    dataTransfer: await page.evaluateHandle(() => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File(['dropped'], 'dropped.txt', { type: 'text/plain' }))
+      return transfer
+    }),
+  })
+  await expect(page.getByTestId('attachment-list')).toContainText('dropped.txt')
+})
+
+test('a preview that the browser cannot draw says so', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('file-upload').setInputFiles([text('broken.png', 'image/png'), text('notes.txt')])
+  await page.getByTestId('create-button').click()
+  await reveal(page, await page.getByTestId('share-link').inputValue())
+  const files = page.getByTestId('revealed-files')
+  await files.getByRole('button', { name: 'Preview' }).first().click()
+  await expect(files.getByRole('alert')).toHaveText('This file cannot be shown here. Download it instead.')
+  await files.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(files.locator('pre')).toHaveText('content of notes.txt')
+})
+
+test.describe('pasting', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'Constructing clipboard files is supported by Chromium')
+
+  const paste = (page: Page, target: string, texts: Record<string, string>) =>
+    page.locator(target).evaluate((element, texts) => {
+      const transfer = new DataTransfer()
+      for (const [type, value] of Object.entries(texts)) transfer.setData(type, value)
+      transfer.items.add(new File(['pixels'], 'image.png', { type: 'image/png' }))
+      element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
+    }, texts)
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByTestId('field-expiry')).toBeEnabled()
+  })
+
+  test('works without a field in focus', async ({ page }) => {
+    await paste(page, 'body', {})
+    await expect(page.getByTestId('attachment-list')).toContainText('image.png')
+  })
+
+  test('takes the text that an office program copied, not its picture', async ({ page }) => {
+    await paste(page, '#note-text', { 'text/plain': 'Budget', 'text/html': '<b>Budget</b>' })
+    await expect(page.getByTestId('attachment-list')).toHaveCount(0)
+  })
+})

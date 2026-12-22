@@ -146,6 +146,40 @@ test('no way out of the question costs a file, and after Ctrl-C the status says 
   }
 })
 
+// Some programs read only once. Of a text that the pipe does not take at once, a little goes ahead, to
+// tell a reader that has seen enough from one that was gone.
+test('a text goes out in one piece if a pipe takes it at once', async (t) => {
+  const gone = Object.assign(new Error('EPIPE: broken pipe, write'), { code: 'EPIPE' })
+  // Takes as many pieces as it is told, and is gone then.
+  const reader = (pieces, taken = []) => ({ taken, on() {}, off() {}, write: (piece, done) => done(taken.length < pieces ? void taken.push(piece) : gone) })
+  const told = t.mock.method(console, 'error', () => {})
+  const before = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY')
+  t.after(() => before ? Object.defineProperty(process.stderr, 'isTTY', before) : delete process.stderr.isTTY)
+  for (const [isTTY, size, pieces] of [
+    [false, 3, [3]],
+    [true, 4_096, [4_096]],
+    [false, 65_536, [65_536]],
+    // A pipe of cmd.exe takes 4 kB, and whoever leaves `more` there does not want the whole text on the screen.
+    [true, 65_536, process.platform === 'win32' ? [1_024, 64_512] : [65_536]],
+    [false, 65_537, [1_024, 64_513]],
+  ]) {
+    Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: isTTY })
+    const all = reader(2)
+    await writeNoteText('n'.repeat(size), true, all)
+    assert.deepEqual(all.taken.map((piece) => piece.length), pieces, `${size}, ${isTTY}`)
+    if (pieces.length === 2) await writeNoteText('n'.repeat(size), true, reader(1))
+    assert.equal(told.mock.callCount(), 0)
+    await assert.rejects(writeNoteText('n'.repeat(size), true, reader(0)), /could not write the note text/)
+    assert.equal(told.mock.callCount(), 1)
+    told.mock.resetCalls()
+  }
+  const cats = `n${'\u{1f431}'.repeat(20_000)}`
+  const all = reader(2)
+  await writeNoteText(cats, true, all)
+  assert.deepEqual(all.taken.map((piece) => piece.length), [1_023, 38_978])
+  assert.equal(all.taken.join(''), cats)
+})
+
 test('a text whose reader was gone before it goes to stderr', async (t) => {
   const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
   const directory = await temporaryDirectory(t)
@@ -171,18 +205,16 @@ test('a reader that stops early, or ends the command, does not stop the files fr
 // At each of these lines something can end the command: a question that nobody answers, and in Windows
 // PowerShell any line on a redirected standard error. So the text has to be out before, or come next.
 test('the text is safe before anything is asked, and before anything is told that can end the command', async (t) => {
-  // The first character goes ahead alone, to find out whether anybody reads.
-  const text = (saved) => [['stdout', 'n', saved], ['stdout', 'ya\n', saved]]
   const told = (line) => ['stderr', line, true]
   const unasked = told('Nobody was asked which files to save, so all of them are saved, as with --all.\n')
   const unanswered = told('The question was not answered, so all files are saved.\n')
   const saved = told('Saved: cat.txt\n')
   for (const [name, stdout, terminals, expected] of [
-    ['a terminal', 'pipe', ['stdin', 'stdout', 'stderr'], [...text(false), 'question', unanswered, saved]],
-    ['a file, from a terminal', 'file', ['stdin', 'stderr'], [...text(false), 'question', unanswered, saved]],
-    ['a pager in a terminal', 'pipe', ['stdin', 'stderr'], [unasked, saved, ...text(true)]],
-    ['a script that keeps the text', 'file', [], [...text(false), unasked, saved]],
-    ['a script that reads the text', 'pipe', [], [...text(true), unasked, saved]],
+    ['a terminal', 'pipe', ['stdin', 'stdout', 'stderr'], [['stdout', 'nya\n', false], 'question', unanswered, saved]],
+    ['a file, from a terminal', 'file', ['stdin', 'stderr'], [['stdout', 'nya\n', false], 'question', unanswered, saved]],
+    ['a pager in a terminal', 'pipe', ['stdin', 'stderr'], [unasked, saved, ['stdout', 'nya\n', true]]],
+    ['a script that keeps the text', 'file', [], [['stdout', 'nya\n', false], unasked, saved]],
+    ['a script that reads the text', 'pipe', [], [['stdout', 'nya\n', true], unasked, saved]],
   ]) {
     const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
     const directory = await temporaryDirectory(t)

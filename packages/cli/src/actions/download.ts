@@ -206,15 +206,25 @@ export async function saveFiles(
   return saved.map(({ path }) => path)
 }
 
+/**
+ * How many bytes a pipe takes at once. A text that fits in goes out in one piece, because some programs
+ * read only once. Windows has pipes that take 4 kB, and there the end of a reader leaves it open whether
+ * it saw any of a longer text, which then goes to standard error. A script can live with that, but not
+ * somebody at a terminal who has just left `more`.
+ */
+const pipeSize = (): number => (process.platform === 'win32' && process.stderr.isTTY ? 4_096 : 65_536)
+
 export async function writeNoteText(text: string, raw: boolean, output: Output = process.stdout): Promise<void> {
   const shown = raw ? text : `${escapeTerminal(text)}\n`
-  // Goes ahead alone, to tell a reader that has seen enough, as with `| head`, from one that was gone already.
-  const [first = ''] = shown
+  // Of a longer text, a little goes ahead, to tell a reader that has seen enough, as with `| head`, from
+  // one that was gone already. It ends between two characters.
+  const ahead = Buffer.byteLength(shown) <= pipeSize() ? shown : shown.slice(0, 1_024).replace(/[\ud800-\udbff]$/, '')
   let taken = false
   try {
-    await writeAll(output, first)
+    await writeAll(output, ahead)
     taken = true
-    await writeAll(output, shown.slice(first.length))
+    // Never nothing: many a program on Windows takes an empty write for the end.
+    if (ahead !== shown) await writeAll(output, shown.slice(ahead.length))
   } catch (error) {
     if (taken && (error as NodeJS.ErrnoException).code === 'EPIPE') return
     // Nobody can reveal the text again, so it goes where it can still be read.

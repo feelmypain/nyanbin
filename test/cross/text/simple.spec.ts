@@ -24,4 +24,12 @@ test.describe('browser and CLI text interoperability', () => {
     const opened = await CLI('open', link, '--password', password)
     expect(opened.stdout).toContain(text)
   })
+
+  test('browser makes a short link, CLI opens it', async ({ page }) => {
+    const password = 'shared-second-factor'
+    await createNoteSuccessfully(page, { text, password })
+    await page.getByTestId('create-short').click()
+    const opened = await CLI('open', await page.getByTestId('short-link').inputValue(), '--password', password)
+    expect(opened.stdout).toContain(text)
+  })
 })

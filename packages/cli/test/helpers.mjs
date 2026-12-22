@@ -60,6 +60,15 @@ export async function startServer(t, routes) {
   return { origin: `http://127.0.0.1:${server.address().port}`, seen, body: (route) => seen.find((request) => request.route === route)?.body }
 }
 
+/**
+ * Options for runCli with which `child.send('Ctrl-C')` works as that key. On Windows no program can
+ * press it for another one, so the CLI raises the signal itself when it is told to.
+ */
+export const withCtrlC = {
+  stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+  nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent("process.once('message', () => { process.disconnect(); process.emit('SIGINT') })")}`],
+}
+
 /** Runs the CLI to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise. */
 export async function runCli(args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], nodeArgs = [], onStart } = {}) {
   const child = spawn(process.execPath, [...nodeArgs, resolve('dist/cli.js'), ...args], { cwd, stdio })

@@ -18,6 +18,14 @@ test.describe('Nyanbin CLI text flow', () => {
     expect(opened.stdout).toContain(text)
   })
 
+  test('creates a note without a read limit', async () => {
+    const created = await CLI('create', 'text', 'As often as you like.', '--max-reads', 'unlimited')
+    expect(created.stderr).toContain('any number of times')
+    const { server, id } = parseNoteLink(getLinkFromCLI(created.stdout))
+    const info = await fetch(`${server}/api/notes/${id}`)
+    expect((await info.json()).lifecycle).toEqual({ expiresAt: expect.any(Number) })
+  })
+
   test('deletes with the independent creator capability', async () => {
     const created = await CLI('create', 'text', 'Revoke me')
     const link = getLinkFromCLI(created.stdout)

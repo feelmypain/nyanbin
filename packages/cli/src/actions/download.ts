@@ -1,9 +1,11 @@
 import { constants } from 'node:fs'
-import { lstat, open, type FileHandle } from 'node:fs/promises'
-import { basename, extname, resolve } from 'node:path'
-import type { Writable } from 'node:stream'
-import pretty from 'pretty-bytes'
+import { lstat, mkdtemp, open, rm, type FileHandle } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import prettyBytes from 'pretty-bytes'
 
+import type { NoteInfo } from '../shared/api.js'
+import { markFilename } from '../shared/note.js'
 import {
   NyanbinError,
   decodeBase64Url,
@@ -14,12 +16,14 @@ import {
   type PrivateFile,
   type PrivatePayload,
 } from '../shared/protocol.js'
-import { O_NOFOLLOW, errorMessage, findNote } from '../utils/utils.js'
+import { O_NOFOLLOW, errorMessage, explained, findNote, writeAll, type Output } from '../utils/utils.js'
 
 export type DownloadOptions = {
   all?: boolean
   password?: string
   raw?: boolean
+  /** Ends the request under way. */
+  signal?: AbortSignal
 }
 
 const OUTPUT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (O_NOFOLLOW ?? 0)
@@ -32,32 +36,13 @@ const WINDOWS_RESERVED_CHARACTERS = /[\u0000-\u001f"*/:<>?\\|]/g
  * names stay as they are, so notes that already exist keep opening; only the
  * name on disk changes where the platform would refuse it.
  */
-export function localFileName(name: string, platform: NodeJS.Platform = process.platform): string {
+export function localFileName(name: string, platform: string = process.platform): string {
   return platform === 'win32' ? name.replace(WINDOWS_RESERVED_CHARACTERS, '_') : name
 }
 
-function utf8Prefix(value: string, maximumBytes: number): string {
-  let result = ''
-  let bytes = 0
-  for (const character of value) {
-    const characterBytes = Buffer.byteLength(character)
-    if (bytes + characterBytes > maximumBytes) break
-    result += character
-    bytes += characterBytes
-  }
-  return result
-}
-
-function fitCollisionName(name: string, index: number): string {
-  if (index === 0) return name
-  const extension = extname(name)
-  const suffix = ` (${index})`
-  if (Buffer.byteLength(suffix + extension) <= 255) {
-    const stem = name.slice(0, extension.length === 0 ? undefined : -extension.length)
-    return `${utf8Prefix(stem, 255 - Buffer.byteLength(suffix + extension))}${suffix}${extension}`
-  }
-  return `${utf8Prefix(name, 255 - Buffer.byteLength(suffix))}${suffix}`
-}
+/** An output file, from its name to its last byte. */
+type OutputFile = { state: 'taken' } | UnfinishedFile | { state: 'complete'; path: string }
+type UnfinishedFile = { state: 'unfinished'; path: string; handle: FileHandle }
 
 async function pathExists(path: string): Promise<boolean> {
   try {
@@ -78,162 +63,179 @@ async function confirmCreated(handle: FileHandle, path: string): Promise<void> {
   if (!entry.isFile() || !opened.isFile() || !sameFile) throw new Error(`${basename(path)} changed while it was being created`)
 }
 
+async function startFile(path: string): Promise<OutputFile> {
+  // Windows has no O_NOFOLLOW, and there an exclusive create still follows a
+  // link whose target is missing, even a junction, which needs no privilege.
+  // So any existing entry counts as taken.
+  if (O_NOFOLLOW === undefined && (await pathExists(path))) return { state: 'taken' }
+  let handle: FileHandle
+  try {
+    handle = await open(path, OUTPUT_FLAGS, 0o600)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST' || (error as NodeJS.ErrnoException).code === 'ELOOP') return { state: 'taken' }
+    throw error
+  }
+  try {
+    if (O_NOFOLLOW === undefined) await confirmCreated(handle, path)
+    return { state: 'unfinished', path, handle }
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
+}
+
+async function finishFile({ path, handle }: UnfinishedFile, data: Uint8Array): Promise<OutputFile> {
+  try {
+    await handle.writeFile(data).finally(() => handle.close())
+    return { state: 'complete', path }
+  } catch (error) {
+    // Under its real name, half a file would pass for the whole one.
+    await rm(path, { force: true })
+    throw error
+  }
+}
+
 async function createOutputFile(directory: string, name: string, data: Uint8Array): Promise<string> {
   for (let index = 0; index < 10_000; index++) {
-    const path = resolve(directory, fitCollisionName(name, index))
-    // Windows has no O_NOFOLLOW, and there an exclusive create still follows a
-    // link whose target is missing, even a junction, which needs no privilege.
-    // So any existing entry counts as taken.
-    if (O_NOFOLLOW === undefined && (await pathExists(path))) continue
-    let handle: FileHandle
-    try {
-      handle = await open(path, OUTPUT_FLAGS, 0o600)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST' || (error as NodeJS.ErrnoException).code === 'ELOOP') continue
-      throw error
-    }
-    try {
-      if (O_NOFOLLOW === undefined) await confirmCreated(handle, path)
-      await handle.writeFile(data)
-    } finally {
-      await handle.close()
-    }
-    return path
+    let file = await startFile(resolve(directory, index === 0 ? name : markFilename(name, ` (${index})`)))
+    if (file.state === 'unfinished') file = await finishFile(file, data)
+    if (file.state === 'complete') return file.path
   }
   throw new Error(`could not choose an unused output name for ${escapeTerminalLine(name)}`)
 }
 
-export function writeNoteText(text: string, raw: boolean, output: Writable = process.stdout): void {
-  output.write(raw ? text : `${escapeTerminal(text)}\n`)
-}
+/** Which files to keep. */
+type Choice =
+  | { save: 'these'; files: PrivateFile[] }
+  | { save: 'all'; because?: string }
+  | { save: 'none' }
 
-// The file prompt reads stdin and draws on stderr, so both must be terminals.
-function isInteractive(): boolean {
-  return process.stdin.isTTY === true && process.stderr.isTTY === true
-}
-
-async function askWhichFiles(files: readonly PrivateFile[]): Promise<PrivateFile[]> {
-  const { default: checkbox } = await import('@inquirer/checkbox')
-  return checkbox(
-    {
-      message: 'Which files should be saved?',
-      choices: files.map((file) => ({
-        value: file,
-        name: `${escapeTerminalLine(file.name)} - ${escapeTerminalLine(file.type)} - ${pretty(file.size, { binary: true })}`,
-        short: escapeTerminalLine(file.name),
-        checked: true,
-      })),
-    },
-    // Drawn on stderr so that stdout carries nothing but note text.
-    { output: process.stderr }
-  )
-}
-
-async function selectFiles(files: PrivateFile[], ask: boolean): Promise<PrivateFile[]> {
-  if (!ask) return files
+async function askWhichFiles(files: readonly PrivateFile[]): Promise<Choice> {
+  // Readline takes Ctrl-D and the end of its input as the end of its work: it
+  // pauses the input, and the question would then wait forever.
+  const left = new AbortController()
+  const leave = () => left.abort()
+  process.stdin.once('pause', leave)
   try {
-    return await askWhichFiles(files)
-  } catch (error) {
+    const { default: checkbox } = await import('@inquirer/checkbox')
+    const chosen = await checkbox(
+      {
+        message: 'The note is already revealed. Which files should be saved?',
+        choices: files.map((file) => ({
+          value: file,
+          name: `${file.name} - ${escapeTerminalLine(file.type)} - ${prettyBytes(file.size, { binary: true })}`,
+          short: file.name,
+          checked: true,
+        })),
+      },
+      // Drawn on stderr so that stdout carries nothing but note text.
+      { output: process.stderr, signal: left.signal }
+    )
+    return chosen.length === 0 ? { save: 'none' } : { save: 'these', files: chosen }
+  } catch {
     // The read is already spent: keeping every file beats losing all of them.
-    console.error(`Could not ask which files to save (${escapeTerminalLine(errorMessage(error))}); saving all of them.`)
-    return files
+    return { save: 'all', because: 'The question was not answered, so all files are saved.' }
+  } finally {
+    process.stdin.off('pause', leave)
   }
 }
 
-type SaveResult = { file: PrivateFile } & ({ status: 'fulfilled'; path: string } | { status: 'rejected'; reason: unknown })
-
-// Every file gets its own attempt: one that cannot be written does not stop the others.
-async function writeFiles(files: readonly PrivateFile[], directory: string): Promise<SaveResult[]> {
-  const settled = await Promise.allSettled(
-    files.map(async (file) =>
-      createOutputFile(
-        directory,
-        localFileName(file.name),
-        decodeBase64Url(file.data, { length: file.size, label: `data for ${escapeTerminalLine(file.name)}` })
-      )
-    )
-  )
-  return settled.map((result, index) =>
-    result.status === 'fulfilled'
-      ? { file: files[index]!, status: 'fulfilled', path: result.value }
-      : { file: files[index]!, status: 'rejected', reason: result.reason }
-  )
+function chooseFiles(files: readonly PrivateFile[], all: boolean): Choice | Promise<Choice> {
+  if (all) return { save: 'all' }
+  // The question reads stdin and is drawn on stderr, so both must be terminals.
+  if (process.stdin.isTTY && process.stderr.isTTY) return askWhichFiles(files)
+  return { save: 'all', because: 'No terminal to ask which files to save, so all of them are saved, as with --all.' }
 }
 
-async function saveChosenFiles(files: PrivateFile[], ask: boolean, directory: string): Promise<SaveResult[]> {
-  const selected = await selectFiles(files, ask)
-  if (selected.length === 0) throw new Error('no files selected')
-  return writeFiles(selected, directory)
+// The read is spent, so a file that `directory` cannot take is worth a second
+// place. Returns its path and what to tell about it.
+async function saveFile(file: PrivateFile, directory: string, secondDirectory: () => Promise<string>): Promise<{ path: string; report: string }> {
+  const name = localFileName(file.name)
+  const data = decodeBase64Url(file.data)
+  try {
+    const path = await createOutputFile(directory, name, data)
+    const local = basename(path)
+    return { path, report: local === file.name ? local : `${file.name} as ${local}` }
+  } catch (error) {
+    try {
+      const path = await createOutputFile(await secondDirectory(), name, data)
+      return { path, report: `${file.name} as ${path}, because it could not be saved here (${errorMessage(error)})` }
+    } catch (secondError) {
+      throw new Error(`${file.name} (${errorMessage(error)}; in the temporary directory: ${errorMessage(secondError)})`, { cause: error })
+    }
+  }
 }
 
-export async function saveFiles(payload: PrivatePayload, all: boolean, directory: string = process.cwd()): Promise<string[]> {
+/** Saves the files of a revealed note, reports each on stderr, and returns their paths. Asks which ones unless `all` is set. */
+export async function saveFiles(payload: PrivatePayload, all: boolean, directory = '.'): Promise<string[]> {
   validatePayload(payload)
   if (payload.files.length === 0) return []
-  const results = await saveChosenFiles(payload.files, !all && isInteractive(), directory)
-  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result] : []))
-  if (failures.length > 0) {
-    throw new AggregateError(
-      failures.map((failure) => failure.reason),
-      `could not save ${failures.map((failure) => `${escapeTerminalLine(failure.file.name)} (${errorMessage(failure.reason)})`).join(', ')}`
-    )
+  const choice = await chooseFiles(payload.files, all)
+  if (choice.save === 'none') {
+    console.error('No file was saved.')
+    return []
   }
-  return results.flatMap((result) => (result.status === 'fulfilled' ? [result.path] : []))
+  if (choice.save === 'all' && choice.because) console.error(choice.because)
+  const files = choice.save === 'these' ? choice.files : payload.files
+
+  let created: Promise<string> | undefined
+  const secondDirectory = () => (created ??= mkdtemp(join(tmpdir(), 'nyanbin-')))
+  // Every file gets its own attempt: one that cannot be written does not stop the others.
+  const results = await Promise.allSettled(files.map((file) => saveFile(file, directory, secondDirectory)))
+  const saved = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+  for (const { report } of saved) console.error(`Saved: ${escapeTerminalLine(report)}`)
+  if (failures.length > 0) throw new AggregateError(failures, `could not save ${failures.map(errorMessage).join(', ')}`)
+  return saved.map(({ path }) => path)
 }
 
-function savedAs(name: string, path: string): string {
-  const local = basename(path)
-  return local === name ? escapeTerminalLine(name) : `${escapeTerminalLine(name)} as ${escapeTerminalLine(local)}`
-}
-
-// Reveal consumes a read before anything is decrypted, so say so on any later failure.
-function readConsumed(error: unknown): Error {
-  const message = `${errorMessage(error)}. Revealing the note consumed a read.`
-  return error instanceof NyanbinError
-    ? new NyanbinError(error.code, message, { cause: error, status: error.status })
-    : new Error(message, { cause: error })
-}
-
-export async function download(input: URL | string, allOrOptions: boolean | DownloadOptions = false, suggestedPassword?: string) {
-  const options: DownloadOptions =
-    typeof allOrOptions === 'boolean' ? { all: allOrOptions, password: suggestedPassword } : allOrOptions
-  const { api, id, secret } = await findNote(input)
-  // Settled before the read is spent. Without a terminal nobody can answer the
-  // prompt, so every attachment is saved, exactly as with --all.
-  const all = options.all ?? false
-  const ask = !all && isInteractive()
-  const password = options.password ?? ''
-
-  // Info is passive and catches malformed links before consuming a read. Reveal consumes atomically before decryption.
-  const noteInfo = await api.info(id)
-  if (noteInfo.passwordProtected && password === '') {
-    throw new NyanbinError('INVALID_LINK', 'this note is password protected; pass its password with --password or --password-stdin. No read was used.')
-  }
-  if (secret === undefined && password === '') {
-    throw new NyanbinError('INVALID_LINK', 'note link is missing its secret fragment. No read was used.')
-  }
-  const revealed = await api.reveal(id)
-  let payload: PrivatePayload
+export async function writeNoteText(text: string, raw: boolean, output: Output = process.stdout): Promise<void> {
   try {
-    payload = await decryptPayload(revealed.envelope, {
-      id,
-      lifecycle: { expiresAt: noteInfo.lifecycle.expiresAt, ...(noteInfo.lifecycle.maxReads === undefined ? {} : { maxReads: noteInfo.lifecycle.maxReads }) },
-      ...(secret === undefined ? {} : { secret }),
-      ...(options.password === undefined ? {} : { password: options.password }),
-    })
+    await writeAll(output, raw ? text : `${escapeTerminal(text)}\n`)
   } catch (error) {
-    throw readConsumed(error)
+    // The reader has seen enough, as with `| head`.
+    if ((error as NodeJS.ErrnoException).code === 'EPIPE') return
+    // Nobody can reveal the text again, so it goes where it can still be read.
+    console.error(escapeTerminal(text))
+    throw new Error(`could not write the note text to standard output: ${errorMessage(error)}`, { cause: error })
   }
+}
 
-  // Only note text goes to stdout; every status line goes to stderr.
-  if (payload.text.length > 0) writeNoteText(payload.text, options.raw ?? false)
-  if (payload.files.length === 0) return payload
-  if (!all && !ask) console.error('No terminal to ask which files to save, so all of them are saved, as with --all.')
-  const results = await saveChosenFiles(payload.files, ask, process.cwd())
-  for (const result of results) {
-    if (result.status === 'fulfilled') console.error(`Saved: ${savedAs(result.file.name, result.path)}`)
-    else console.error(`Could not save ${escapeTerminalLine(result.file.name)}: ${escapeTerminalLine(errorMessage(result.reason))}`)
+/** What opens a note, or why revealing it would only waste a read. */
+type Key =
+  | { kind: 'link secret'; secret: Uint8Array; password?: string }
+  | { kind: 'password'; password: string; secret?: Uint8Array }
+  | { kind: 'missing'; reason: string }
+
+// Each kind keeps the other key if it was given: a v1.4.0 note needs both, and
+// for any other note one too many does no harm.
+function chooseKey({ passwordProtected }: NoteInfo, secret?: Uint8Array, password?: string): Key {
+  if (passwordProtected) {
+    if (password) return { kind: 'password', password, secret }
+    return { kind: 'missing', reason: 'this note is password protected; pass its password with --password or --password-stdin' }
   }
-  const failed = results.filter((result) => result.status === 'rejected').length
-  if (failed > 0) throw new Error(`${failed} of ${results.length} files could not be saved`)
+  if (secret) return { kind: 'link secret', secret, password }
+  return { kind: 'missing', reason: 'this link is incomplete: it is missing the secret after the #' }
+}
+
+export async function download(input: URL | string, options: DownloadOptions = {}): Promise<PrivatePayload> {
+  const { api, id, secret } = await findNote(input, options.signal)
+  // Info is passive: whatever makes the note impossible to open has to come out here, before the read is spent.
+  const info = await api.info(id)
+  const key = chooseKey(info, secret, options.password)
+  if (key.kind === 'missing') throw new NyanbinError('INVALID_LINK', `${key.reason}. No read was used.`)
+  const { envelope } = await api.reveal(id).catch((error: unknown) => {
+    throw error instanceof NyanbinError && error.uncertain ? explained(error, 'The read may have been used.') : error
+  })
+  const payload = await decryptPayload(envelope, { id, lifecycle: info.lifecycle, secret: key.secret, password: key.password }).catch((error: unknown) => {
+    throw explained(error, 'Revealing the note consumed a read.')
+  })
+
+  // Only note text goes to stdout; every status line goes to stderr. The files
+  // do not wait for the text, which a pager takes only as fast as its reader scrolls.
+  const writing = payload.text === '' ? undefined : writeNoteText(payload.text, options.raw ?? false)
+  writing?.catch(() => {})
+  await saveFiles(payload, options.all ?? false)
+  await writing
   return payload
 }

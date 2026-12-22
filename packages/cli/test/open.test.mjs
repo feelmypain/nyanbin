@@ -196,3 +196,24 @@ test('the file prompt draws only on stderr', async (t) => {
     assert.deepEqual(await readdir(directory), ['two.txt'])
   }
 })
+
+test('leaving the file prompt saves every file, and choosing none is no failure', async (t) => {
+  const left = /The question was not answered, so all files are saved\./
+  for (const [keys, saved, told] of [
+    ['\u0003', ['one.txt', 'two.txt'], left],
+    ['\u0004', ['one.txt', 'two.txt'], left],
+    ['', ['one.txt', 'two.txt'], left],
+    ['a\r', [], /No file was saved\./],
+  ]) {
+    const directory = await temporaryDirectory(t)
+    const result = await runPrompt(directory, keys)
+    assert.equal(result.code, 0, result.stderr)
+    const outcome = JSON.parse(result.stdout)
+    assert.equal(outcome.error, undefined, outcome.error)
+    assert.equal(outcome.asked, true)
+    assert.deepEqual(outcome.saved.map((path) => basename(path)), saved)
+    assert.deepEqual(await readdir(directory), saved)
+    assert.match(result.stderr, told)
+    assert.match(result.stderr, /The note is already revealed\./)
+  }
+})

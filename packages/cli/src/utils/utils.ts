@@ -1,15 +1,10 @@
 import { constants } from 'node:fs'
-import { exit as exitNode } from 'node:process'
-import { API, createAPI, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
+
+import { createAPI, type APIClient, type ReserveRequest, type Status } from '../shared/api.js'
 import { NyanbinError, parseNoteReference } from '../shared/protocol.js'
 
 // Undefined on Windows, whatever the type declarations say.
 export const O_NOFOLLOW: number | undefined = constants.O_NOFOLLOW
-
-export function exit(message: string): never {
-  console.error(message)
-  exitNode(1)
-}
 
 function waitingTime(seconds: number): string {
   if (seconds < 120) return `${seconds} second${seconds === 1 ? '' : 's'}`
@@ -22,14 +17,41 @@ export function errorMessage(error: unknown): string {
   if (error instanceof NyanbinError && error.retryAfter !== undefined) {
     return `${error.message} (${error.retryAfter <= 0 ? 'try again now' : `try again in ${waitingTime(error.retryAfter)}`})`
   }
-  if (error instanceof NyanbinError || error instanceof Error) return error.message
-  return 'unknown error'
+  return error instanceof Error ? error.message : 'unknown error'
+}
+
+/** The same error with one more sentence, for what only its caller knows. */
+export function explained(error: unknown, sentence: string): Error {
+  const message = `${errorMessage(error)}. ${sentence}`
+  return error instanceof NyanbinError
+    ? new NyanbinError(error.code, message, { cause: error, status: error.status })
+    : new Error(message, { cause: error })
+}
+
+/** The part of a Node stream that writing needs, so that the package's types need no Node types. */
+export type Output = {
+  write(text: string, done: (error?: Error | null) => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+  off(event: 'error', listener: (error: Error) => void): unknown
+}
+
+/** Writes all of `text`, and fails where console.log would stay silent. */
+export function writeAll(output: Output, text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // A failed write is an event as well, and one that nobody listens to ends the program.
+    output.on('error', reject)
+    output.write(text, (error) => {
+      if (error) return reject(error)
+      output.off('error', reject)
+      resolve()
+    })
+  })
 }
 
 /** Finds the note behind a link. The server has to say which one a short link stands for. */
-export async function findNote(input: URL | string): Promise<{ api: APIClient; id: string; secret?: Uint8Array }> {
+export async function findNote(input: URL | string, signal?: AbortSignal): Promise<{ api: APIClient; id: string; secret?: Uint8Array }> {
   const link = parseNoteReference(input.toString())
-  const api = createAPI({ server: link.server })
+  const api = createAPI({ server: link.server, signal })
   return { api, id: link.id ?? (await api.resolveShort(link.code)).id, secret: link.secret }
 }
 
@@ -47,8 +69,3 @@ export function resolveLifecycle(
   }
   return { expiresIn, ...(maxReads === undefined ? {} : { maxReads }) }
 }
-
-export async function checkConstraints(options: { expiresIn?: number; maxReads?: number }, api: APIClient = API): Promise<ReserveRequest> {
-  return resolveLifecycle(options, await api.status())
-}
-

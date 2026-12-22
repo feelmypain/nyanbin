@@ -5,7 +5,7 @@ import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import test from 'node:test'
 
 import {
@@ -20,6 +20,7 @@ import {
   validatePayload,
   writeNoteText,
 } from '../dist/index.js'
+import { moveTemporary } from './helpers.mjs'
 
 function privateFile(name, contents = 'nya', type = 'text/plain') {
   const bytes = Buffer.from(contents)
@@ -162,6 +163,12 @@ test('protocol accepts ordinary Unicode names and rejects terminal or non-portab
   assert.throws(() => validatePayload(payload([privateFile('safe.txt', 'nya', 'text/plain\u001b[2J')])), (error) => error.code === 'INVALID_PAYLOAD')
 })
 
+test('a FIFO is refused, not waited for', { skip: process.platform === 'win32' && 'Windows has no FIFO files' }, async (t) => {
+  const path = join(await temporaryDirectory(t), 'pipe.txt')
+  execFileSync('mkfifo', [path])
+  await assert.rejects(readPrivateFiles([path]), /is not a regular file/)
+})
+
 test('upload reads and validates through one no-follow descriptor', async (t) => {
   const directory = await temporaryDirectory(t)
   const source = join(directory, 'source.txt'), moved = join(directory, 'moved.txt'), secret = join(directory, 'secret.txt')
@@ -240,6 +247,8 @@ test('names Windows refuses are saved there under a mapped name, elsewhere uncha
 test('saving reports every file that could not be written', async (t) => {
   const directory = await temporaryDirectory(t)
   const note = payload([privateFile('one.txt'), privateFile('two.txt')])
+  // The files of a directory that is missing go to a temporary one, so that has to be missing as well.
+  moveTemporary(t, join(directory, 'missing'))
   await assert.rejects(saveFiles(note, true, join(directory, 'missing')), (error) =>
     error instanceof AggregateError && error.errors.length === 2 && /one\.txt/.test(error.message) && /two\.txt/.test(error.message))
 })

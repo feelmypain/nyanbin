@@ -2,38 +2,101 @@
 
 import { readFileSync } from 'node:fs'
 
-import { Argument, Option, program } from '@commander-js/extra-typings'
+import { Argument, Command, Option, program } from '@commander-js/extra-typings'
 import prettyBytes from 'pretty-bytes'
 
 import { deleteNoteByLink } from './actions/delete.js'
 import { download } from './actions/download.js'
 import { upload } from './actions/upload.js'
 import { createAPI } from './shared/api.js'
-import { escapeTerminalLine } from './shared/protocol.js'
-import { parseDuration, parseFile, parseFormat, parsePositiveInteger, parseURL } from './utils/parsers.js'
-import { getStdin } from './utils/stdin.js'
-import { checkConstraints, errorMessage, exit } from './utils/utils.js'
+import { UnconfirmedNoteError, type SealStage, type SealedNote } from './shared/note.js'
+import { TEXT_FORMATS, escapeTerminalLine, type Lifecycle, type TextFormat } from './shared/protocol.js'
+import { parseDuration, parseFile, parseMaxReads } from './utils/parsers.js'
+import { getStdin, getStdinText } from './utils/stdin.js'
+import { errorMessage, resolveLifecycle, writeAll } from './utils/utils.js'
 
 const defaultServer = process.env['NYANBIN_SERVER'] || 'https://nyan.ist'
 const server = new Option('-s, --server <url>', 'Nyanbin server URL').default(defaultServer)
 const expires = new Option('-e, --expires <duration>', 'lifetime in seconds or with s/m/h/d suffix').argParser(parseDuration)
-const maxReads = new Option('-r, --max-reads <number>', 'maximum successful reveals').argParser(parsePositiveInteger)
+const maxReads = new Option('-r, --max-reads <number>', 'maximum successful reveals; 0 or unlimited for no limit').argParser(parseMaxReads)
 // A password note is keyed by its password alone and gets a bare link with no secret.
 const createPassword = new Option('-p, --password <string>', 'encrypt with this password instead of a link secret; the link it prints is bare').conflicts('passwordStdin')
 const createPasswordStdin = new Option('--password-stdin', 'read that password from standard input').conflicts('password')
 const openPassword = new Option('-p, --password <string>', 'password of a password-protected note (or of a v1.4.0 link that needs one)').conflicts('passwordStdin')
 const openPasswordStdin = new Option('--password-stdin', 'read that password from standard input').conflicts('password')
-const format = new Option('-f, --format <format>', 'text format: plain, source, or markdown').argParser(parseFormat).default('plain' as const)
+const format = new Option('-f, --format <format>', 'text format').choices(TEXT_FORMATS).default('plain' as const)
 const attachments = new Option('--file <path>', 'attach a file (repeatable)').argParser(parseFile).default([] as string[])
 const raw = new Option('--raw', 'write decrypted note text verbatim (unsafe on untrusted terminals)').default(false)
 const all = new Option('-a, --all', 'save every file without asking (always the case without a terminal)').default(false)
 const deleteToken = new Option('-t, --delete-token <token>', 'creator delete token').makeOptionMandatory()
-const link = new Argument('<url>', 'Nyanbin note URL').argParser(parseURL)
+const link = new Argument('<url>', 'Nyanbin note link or short link')
 
-if (Number(process.versions.node.split('.')[0]) < 22) exit('Nyanbin requires Node.js 22 or newer')
+if (Number(process.versions.node.split('.')[0]) < 22) {
+  console.error('Nyanbin requires Node.js 22 or newer')
+  process.exit(1)
+}
+
+async function readPassword(options: { password?: string; passwordStdin?: true }): Promise<string | undefined> {
+  const password = options.passwordStdin ? await getStdin() : options.password
+  if (password === '') throw new Error('password must not be empty')
+  return password
+}
+
+// The link exists nowhere else, so it goes to stderr where stdout is full or closed.
+async function printNote({ url, deleteToken }: SealedNote): Promise<void> {
+  const lines = `Note: ${url}\nDelete token: ${deleteToken}`
+  try {
+    await writeAll(process.stdout, `${lines}\n`)
+  } catch (error) {
+    console.error(`Could not write to standard output (${errorMessage(error)}):\n${lines}`)
+    process.exitCode = 1
+  }
+}
+
+function describeLifecycle({ expiresAt, maxReads }: Lifecycle): string {
+  const expiry = new Date(expiresAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'long' })
+  const reads = maxReads === undefined ? 'any number of times' : maxReads === 1 ? 'once' : `${maxReads} times`
+  return `The note expires on ${expiry} and can be revealed ${reads}.`
+}
+
+type CreateOptions = {
+  server: string
+  expires?: number
+  maxReads?: number
+  password?: string
+  passwordStdin?: true
+  format?: TextFormat
+}
+
+async function createNote(text: string, files: string[], options: CreateOptions): Promise<void> {
+  // Once the note is on its way, Ctrl-C ends only the request: the server may have stored it, and its link is known only here.
+  const interrupt = new AbortController()
+  const stop = () => interrupt.abort()
+  const onStage = (stage: SealStage) => { if (stage === 'uploading') process.once('SIGINT', stop) }
+
+  const api = createAPI({ server: options.server, signal: interrupt.signal })
+  const password = await readPassword(options)
+  if (password && /[\r\n]/.test(password)) {
+    console.error("Warning: this password has a line break inside. The web app's password field cannot enter one, so only the CLI can open the note.")
+  }
+  const status = await api.status()
+  const lifecycle = resolveLifecycle({ expiresIn: options.expires, maxReads: options.maxReads }, status)
+  try {
+    const note = await upload(text, { ...lifecycle, password, format: options.format, files, maxEnvelopeBytes: status.limits.maxEnvelopeBytes, onStage }, api)
+    await printNote(note)
+    console.error(describeLifecycle(note.lifecycle))
+  } catch (error) {
+    if (error instanceof UnconfirmedNoteError) await printNote(error.note)
+    throw error
+  } finally {
+    process.off('SIGINT', stop)
+  }
+}
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 
+// Commands made with command() take this over, so it has to come before them.
+program.allowExcessArguments(false)
 program.name('nyanbin').description('Create and open end-to-end encrypted Nyanbin notes').version(version)
 
 program
@@ -56,10 +119,12 @@ program
 
 const create = program.command('create').alias('send').description('create an encrypted note')
 
-create
-  .command('text')
+// Made apart from its parent, because commands made with command() all share one configureOutput().
+const createText = new Command('text')
   .description('create a text note, optionally with files')
-  .addArgument(new Argument('<text>', 'note text'))
+  .allowExcessArguments(false)
+  .configureOutput({ outputError: (message, write) => write(withoutNoteText(message)) })
+  .addArgument(new Argument('<text>', 'note text, or - to read it from standard input'))
   .addOption(server)
   .addOption(expires)
   .addOption(maxReads)
@@ -68,19 +133,20 @@ create
   .addOption(format)
   .addOption(attachments)
   .action(async (text, options) => {
-    const api = createAPI({ server: options.server })
-    const lifecycle = await checkConstraints({ expiresIn: options.expires, maxReads: options.maxReads }, api)
-    const suppliedPassword = options.passwordStdin ? await getStdin() : options.password
-    if (suppliedPassword !== undefined && suppliedPassword.length === 0) throw new Error('password must not be empty')
-    const result = await upload(text, {
-      ...lifecycle,
-      format: options.format,
-      files: options.file,
-      ...(suppliedPassword === undefined ? {} : { password: suppliedPassword }),
-    }, api)
-    console.log(`Note: ${result.url}`)
-    console.log(`Delete token: ${result.deleteToken}`)
+    if (text === '-' && options.passwordStdin) throw new Error('the note text and the password cannot both come from standard input')
+    await createNote(text === '-' ? await getStdinText() : text, options.file, options)
   })
+create.addCommand(createText)
+
+// A text that starts with a dash is taken for options, and the error would
+// repeat it. The text may be a private key, and errors end up in logs.
+function withoutNoteText(message: string): string {
+  const optionOf = (argument?: string) => createText.options.find(({ short, long }) => argument === short || argument === long)
+  const unknown = process.argv.find((argument, index, all) => /^-[^]/.test(argument) && !optionOf(argument.split('=')[0]) && !optionOf(all[index - 1])?.required)
+  if (unknown === undefined || unknown === '--') return message
+  const rest = message.replace(/(unknown option|' argument) '[^]*'(?=\n| is invalid)/, '$1')
+  return `${rest}A note text that starts with a dash needs -- before it: nyanbin create text -- '-text'\n`
+}
 
 create
   .command('file')
@@ -91,18 +157,7 @@ create
   .addOption(maxReads)
   .addOption(createPassword)
   .addOption(createPasswordStdin)
-  .action(async (files, options) => {
-    const api = createAPI({ server: options.server })
-    const lifecycle = await checkConstraints({ expiresIn: options.expires, maxReads: options.maxReads }, api)
-    const suppliedPassword = options.passwordStdin ? await getStdin() : options.password
-    if (suppliedPassword !== undefined && suppliedPassword.length === 0) throw new Error('password must not be empty')
-    const result = await upload(files, {
-      ...lifecycle,
-      ...(suppliedPassword === undefined ? {} : { password: suppliedPassword }),
-    }, api)
-    console.log(`Note: ${result.url}`)
-    console.log(`Delete token: ${result.deleteToken}`)
-  })
+  .action((files, options) => createNote('', files, options))
 
 program
   .command('open')
@@ -113,13 +168,11 @@ program
   .addOption(all)
   .addOption(raw)
   .action(async (url, options) => {
-    const suppliedPassword = options.passwordStdin ? await getStdin() : options.password
-    if (suppliedPassword !== undefined && suppliedPassword.length === 0) throw new Error('password must not be empty')
-    await download(url, {
-      all: options.all,
-      raw: options.raw,
-      ...(suppliedPassword === undefined ? {} : { password: suppliedPassword }),
-    })
+    const password = await readPassword(options)
+    // The first Ctrl-C ends only the request: an interrupted reveal may have used the read, and what it brought exists nowhere else.
+    const interrupt = new AbortController()
+    process.once('SIGINT', () => interrupt.abort())
+    await download(url, { all: options.all, raw: options.raw, password, signal: interrupt.signal })
   })
 
 program

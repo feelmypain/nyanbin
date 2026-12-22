@@ -152,16 +152,25 @@ local function reap()
 end
 "#;
 
+/// A script made of `COMMON_LUA`, the shared parts it names, and its own text.
+/// `Script::new` hashes its source on every call, so each is built once.
+macro_rules! script {
+    ($name:ident [$($part:ident),*] $own:literal) => {
+        static $name: LazyLock<Script> =
+            LazyLock::new(|| Script::new(&[COMMON_LUA, $($part,)* $own].concat()));
+    };
+}
+
 // KEYS: 1 reservation, 2 note
 // ARGV: 2 seconds the note lives, 3 max_reads, 4 delete hash, 5 seconds the
 //       reservation lives
-const RESERVE_SCRIPT: &str = r#"
+script! { RESERVE [] r#"
 if redis.call('EXISTS', KEYS[1]) ~= 0 or redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
 local expires_at = string.format('%.0f', now_ms + tonumber(ARGV[2]) * 1000)
 redis.call('HSET', KEYS[1], 'expires_at', expires_at, 'max_reads', ARGV[3], 'delete_hash', ARGV[4])
 redis.call('EXPIRE', KEYS[1], ARGV[5])
 return {'ok', expires_at}
-"#;
+"# }
 
 // KEYS: 1 reservation, 2 note
 // ARGV: 2 note id, 3 expires_at, 4 max_reads, 5 delete hash, 6 envelope,
@@ -170,7 +179,7 @@ return {'ok', expires_at}
 // The budget and the ledger count stored bytes (`stored_footprint`); the
 // small-note threshold and the hourly quota count decoded envelope bytes,
 // the unit clients see in `maxEnvelopeBytes`.
-const COMMIT_SCRIPT: &str = r#"
+script! { COMMIT [IN_TIME_LUA, LIMITS_LUA, LEDGER_LUA] r#"
 if redis.call('EXISTS', KEYS[2]) ~= 0 then return {'collision'} end
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
 local reserved = redis.call('HMGET', KEYS[1], 'expires_at', 'max_reads', 'delete_hash')
@@ -212,18 +221,18 @@ redis.call('PEXPIREAT', KEYS[2], ARGV[3])
 redis.call('DEL', KEYS[1])
 hold(ARGV[2], ARGV[3], stored)
 return {'ok'}
-"#;
+"# }
 
 // KEYS: 1 note
-const INFO_SCRIPT: &str = r#"
+script! { INFO [NOTE_LUA] r#"
 local state, expires_at, max_reads, remaining, protected = read_note(KEYS[1], 'max_reads', 'remaining_reads', 'password_protected')
 if state ~= 'ok' then return {state} end
 if not max_reads or not remaining then return {'corrupt'} end
 return {'ok', expires_at, max_reads, remaining, protected or '0'}
-"#;
+"# }
 
 // KEYS: 1 note; ARGV: 2 note id, 3 deadline
-const REVEAL_SCRIPT: &str = r#"
+script! { REVEAL [IN_TIME_LUA, NOTE_LUA, LEDGER_LUA] r#"
 local state, _, envelope, max_reads, remaining = read_note(KEYS[1], 'envelope', 'max_reads', 'remaining_reads')
 if state ~= 'ok' then return {state} end
 if not envelope or not max_reads or not remaining then return {'corrupt'} end
@@ -239,29 +248,29 @@ if max_reads ~= '' then
   end
 end
 return {'ok', envelope}
-"#;
+"# }
 
 // KEYS: 1 note; ARGV: 2 note id, 3 hash of the token offered, 4 deadline
-const DELETE_SCRIPT: &str = r#"
+script! { DELETE [IN_TIME_LUA, NOTE_LUA, LEDGER_LUA] r#"
 local state, _, delete_hash = read_note(KEYS[1], 'delete_hash')
 if state ~= 'ok' then return {state} end
 if not same_hash(delete_hash, ARGV[3]) then return {'forbidden'} end
 remove_note(KEYS[1], ARGV[2])
 return {'ok'}
-"#;
+"# }
 
 // KEYS: 1 note, 2 reservation; ARGV: 2 note id
 // Revoking an id that is only reserved keeps its note from being stored.
-const REVOKE_SCRIPT: &str = r#"
+script! { REVOKE [LEDGER_LUA] r#"
 if redis.call('DEL', KEYS[2]) == 1 then return {'ok'} end
 if redis.call('EXISTS', KEYS[1]) == 0 then return {'missing'} end
 remove_note(KEYS[1], ARGV[2])
 return {'ok'}
-"#;
+"# }
 
 // KEYS: 1 note, 2 short
 // ARGV: 2 note id, 3 hash of the token offered, 4 code, 5 deadline
-const SHORT_CREATE_SCRIPT: &str = r#"
+script! { SHORT_CREATE [IN_TIME_LUA, NOTE_LUA] r#"
 local state, expires_at, delete_hash, protected, code = read_note(KEYS[1], 'delete_hash', 'password_protected', 'short_code')
 if state ~= 'ok' then return {state} end
 if not same_hash(delete_hash, ARGV[3]) then return {'forbidden'} end
@@ -272,11 +281,11 @@ redis.call('SET', KEYS[2], ARGV[2])
 redis.call('PEXPIREAT', KEYS[2], expires_at)
 redis.call('HSET', KEYS[1], 'short_code', ARGV[4])
 return {'ok'}
-"#;
+"# }
 
 // KEYS: 1 short. Counts hits and misses per minute, and arms the
 // resolve_hardened tripwire when misses surge.
-const SHORT_RESOLVE_SCRIPT: &str = r#"
+script! { SHORT_RESOLVE [NOTE_LUA, LIMITS_LUA] r#"
 write_when_full()
 local id = redis.call('GET', KEYS[1])
 if id then
@@ -295,7 +304,7 @@ if misses >= 30 and misses > 4 * hits then
   end
 end
 return {'missing'}
-"#;
+"# }
 
 // ARGV: 2 window in milliseconds, 3 operation, 4 client bucket, 5 client's
 //       limit, 6 global limit, 7 and 8 the same while hardened (0 = never),
@@ -303,7 +312,7 @@ return {'missing'}
 //       must work in a full store, 11 note that is being uploaded
 //       ('' = none), 12 seconds its reservation has to last for that
 // Returns Valkey's clock when the request may go ahead.
-const RATE_LIMIT_SCRIPT: &str = r#"
+script! { RATE_LIMIT [LIMITS_LUA] r#"
 local window, operation, bucket = tonumber(ARGV[2]), ARGV[3], ARGV[4]
 local function add(counter)
   local requests = redis.call('INCR', counter)
@@ -345,25 +354,25 @@ if add(by_client) > client_limit then return limited(true, time_left(by_client))
 add(by_all)
 if ARGV[11] ~= '' then redis.call('EXPIRE', prefix .. 'reservation:' .. ARGV[11], ARGV[12], 'GT') end
 return {'ok', string.format('%.0f', now_ms)}
-"#;
+"# }
 
 // KEYS: 1 what an operator or the server turns on
 // ARGV: 2 seconds it stays on (0 = until it is turned off)
-const TURN_ON_SCRIPT: &str = r#"
+script! { TURN_ON [] r#"
 write_when_full()
 redis.call('SET', KEYS[1], '1')
 if ARGV[2] ~= '0' then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
-"#;
+"# }
 
 // Returns {1 while more expired notes wait, bytes held}.
-const REAP_SCRIPT: &str = r#"
+script! { REAP [LEDGER_LUA] r#"
 local more = reap()
 return {more and 1 or 0, tonumber(redis.call('GET', meter_key)) or 0}
-"#;
+"# }
 
 // Sets the meter to the sum of the sizes the ledger holds, which repairs a
 // meter that drifted. Returns {bytes, notes}.
-const RECOUNT_SCRIPT: &str = r#"
+script! { RECOUNT [LEDGER_LUA] r#"
 local total, start = 0, 0
 while true do
   local ids = redis.call('ZRANGE', expiry_key, start, start + 999)
@@ -376,54 +385,28 @@ end
 write_when_full()
 redis.call('SET', meter_key, total)
 return {total, redis.call('ZCARD', expiry_key)}
-"#;
+"# }
 
 // KEYS: notes; ARGV: from 2, an id and its stored bytes for each of them, in
 // order. Enters the notes the ledger does not hold (stored before it
 // existed, or after its keys were lost) and corrects the size of those it
 // holds under another measure, such as the decoded bytes that earlier
 // releases recorded. A note deleted since it was measured is skipped.
-const ADOPT_SCRIPT: &str = r#"
+script! { ADOPT [LEDGER_LUA] r#"
 write_when_full()
 for index, note_key in ipairs(KEYS) do
   local expires_at = tonumber(redis.call('HGET', note_key, 'expires_at'))
   if expires_at then hold(ARGV[index * 2], expires_at, tonumber(ARGV[index * 2 + 1])) end
 end
-"#;
+"# }
 
 // ARGV: from 2, ids in the ledger for which no note was found. Releases
 // them, except for a note that was stored since.
-const DROP_SCRIPT: &str = r#"
+script! { DROP [LEDGER_LUA] r#"
 for index = 2, #ARGV do
   if redis.call('EXISTS', prefix .. 'note:' .. ARGV[index]) == 0 then release(ARGV[index]) end
 end
-"#;
-
-/// A script made of the shared parts it uses and its own.
-fn script(parts: &[&str]) -> Script {
-    Script::new(&[COMMON_LUA, &parts.concat()].concat())
-}
-
-// `Script::new` hashes its source on every call; build each script once.
-static RESERVE: LazyLock<Script> = LazyLock::new(|| script(&[RESERVE_SCRIPT]));
-static COMMIT: LazyLock<Script> =
-    LazyLock::new(|| script(&[IN_TIME_LUA, LIMITS_LUA, LEDGER_LUA, COMMIT_SCRIPT]));
-static INFO: LazyLock<Script> = LazyLock::new(|| script(&[NOTE_LUA, INFO_SCRIPT]));
-static REVEAL: LazyLock<Script> =
-    LazyLock::new(|| script(&[IN_TIME_LUA, NOTE_LUA, LEDGER_LUA, REVEAL_SCRIPT]));
-static DELETE: LazyLock<Script> =
-    LazyLock::new(|| script(&[IN_TIME_LUA, NOTE_LUA, LEDGER_LUA, DELETE_SCRIPT]));
-static REVOKE: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, REVOKE_SCRIPT]));
-static SHORT_CREATE: LazyLock<Script> =
-    LazyLock::new(|| script(&[IN_TIME_LUA, NOTE_LUA, SHORT_CREATE_SCRIPT]));
-static SHORT_RESOLVE: LazyLock<Script> =
-    LazyLock::new(|| script(&[NOTE_LUA, LIMITS_LUA, SHORT_RESOLVE_SCRIPT]));
-static RATE_LIMIT: LazyLock<Script> = LazyLock::new(|| script(&[LIMITS_LUA, RATE_LIMIT_SCRIPT]));
-static TURN_ON: LazyLock<Script> = LazyLock::new(|| script(&[TURN_ON_SCRIPT]));
-static REAP: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, REAP_SCRIPT]));
-static RECOUNT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, RECOUNT_SCRIPT]));
-static ADOPT: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, ADOPT_SCRIPT]));
-static DROP: LazyLock<Script> = LazyLock::new(|| script(&[LEDGER_LUA, DROP_SCRIPT]));
+"# }
 
 /// Fixed bytes a stored note costs besides its envelope: the note hash's
 /// other fields and their table entries, the key and its expiry, and the

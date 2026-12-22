@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { API, createAPI } from '../dist/shared/api.js'
+import { sealNote } from '../dist/shared/note.js'
 import { encryptPayload, hashDeleteToken } from '../dist/shared/protocol.js'
 import { deleteToken, id, info, json, lifecycle, note, secret, startServer, status } from './helpers.mjs'
 
@@ -65,14 +66,14 @@ test('reserve accepts zero as the uncapped request sentinel but lifecycle maxRea
   await assert.rejects(invalidLifecycle.reserve({ expiresIn: 3600, maxReads: 0 }), (error) => error.code === 'INVALID_LIFECYCLE')
 })
 
-test('clients are immutable and concurrent origins stay isolated across awaits', async () => {
+test('clients are immutable, and notes made at the same time stay on their own servers', async () => {
   const calls = []
   let releaseFirst
   const firstWaiting = new Promise((resolve) => { releaseFirst = resolve })
-  const makeFetch = (origin, wait) => async (url, init) => {
-    calls.push([origin, url, init.method])
+  const makeFetch = (label, wait) => async (url, init) => {
+    calls.push([label, new URL(url).origin, init.method])
     if (wait && url.endsWith('/reserve')) await firstWaiting
-    return json({ id, deleteToken, lifecycle: { expiresAt: lifecycle.expiresAt } })
+    return json({ id, deleteToken, lifecycle })
   }
   const first = createAPI({ server: 'https://first.example/', fetch: makeFetch('first', true) })
   const second = createAPI({ server: 'https://second.example', fetch: makeFetch('second', false) })
@@ -82,14 +83,16 @@ test('clients are immutable and concurrent origins stay isolated across awaits',
   assert.equal('getOptions' in API, false)
   assert.equal(Object.isFrozen(first), true)
   assert.equal(first.server, 'https://first.example')
-  const firstOperation = first.reserve({ expiresIn: 3600, maxReads: 0 })
-  await second.reserve({ expiresIn: 3600, maxReads: 0 })
+  const firstNote = sealNote(note('nya'), { expiresIn: 3600 }, first)
+  const secondNote = await sealNote(note('nya'), { expiresIn: 3600 }, second)
   releaseFirst()
-  await firstOperation
-
-  assert.deepEqual(calls.map(([label, url]) => [label, new URL(url).origin]), [
-    ['first', 'https://first.example'],
-    ['second', 'https://second.example'],
+  assert.equal(new URL((await firstNote).url).origin, first.server)
+  assert.equal(new URL(secondNote.url).origin, second.server)
+  assert.deepEqual(calls, [
+    ['first', 'https://first.example', 'POST'],
+    ['second', 'https://second.example', 'POST'],
+    ['second', 'https://second.example', 'PUT'],
+    ['first', 'https://first.example', 'PUT'],
   ])
 })
 

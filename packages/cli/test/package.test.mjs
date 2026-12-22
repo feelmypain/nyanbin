@@ -15,6 +15,11 @@ test('every entry point can be imported and, where Node.js allows it, required',
   }
 })
 
+test('uploadPayload is the older name of sealNote', async () => {
+  const { sealNote, uploadPayload } = await import('nyanbin')
+  assert.equal(uploadPayload, sealNote)
+})
+
 test('the types need no Node.js types', () => {
   const program = ts.createProgram(['dist/index.d.ts', 'dist/shared/shared.d.ts'].map((path) => resolve(path)), {
     types: [], noEmit: true, strict: true, module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, skipLibCheck: false,

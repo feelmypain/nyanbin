@@ -4,8 +4,8 @@ import { basename, join, resolve } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-import { buildNoteUrl, localFileName } from '../dist/index.js'
-import { INFO, file, id, note, noteServer, runCli, runNode, secret, temporaryDirectory } from './helpers.mjs'
+import { buildNoteUrl, deleteNoteByLink, download, localFileName } from '../dist/index.js'
+import { INFO, REVEAL, deleteToken, file, id, info, note, noteServer, runCli, runNode, secret, temporaryDirectory } from './helpers.mjs'
 
 const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
 const lines = (text) => text.split(/\r?\n/)
@@ -70,6 +70,22 @@ test('a rate-limited request says how long to wait', async (t) => {
   assert.equal(result.code, 1)
   assert.match(result.stderr, /^Too many requests \(try again in 17 seconds\)$/m)
   assert.equal(server.reveals(), 0)
+})
+
+test('notes opened and deleted at the same time stay on their own servers', async (t) => {
+  const DELETE = `DELETE /api/notes/${id}`
+  const deleted = (response) => response.writeHead(204).end()
+  let release
+  const released = new Promise((resolve) => { release = resolve })
+  const late = (response) => released.then(() => response.end(JSON.stringify(info)))
+  const first = await noteServer(t, note(''), { [INFO]: late, [DELETE]: deleted })
+  const second = await noteServer(t, note(''), { [DELETE]: deleted })
+  const opening = download(first.link)
+  await download(second.link)
+  release()
+  await opening
+  await Promise.all([first, second].map(({ link }) => deleteNoteByLink(link, deleteToken)))
+  for (const { seen } of [first, second]) assert.deepEqual(seen.map(({ route }) => route), [INFO, REVEAL, DELETE])
 })
 
 // Node.js 22.0 to 22.11 cannot require() an ES module; this flag restores that.

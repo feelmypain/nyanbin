@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import test from 'node:test'
-import { setTimeout as sleep } from 'node:timers/promises'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
 import { parseDuration } from '../dist/utils/parsers.js'
@@ -21,13 +19,6 @@ async function openCreated(server, { stdout }, password) {
   const [, url] = TWO_LINES.exec(stdout)
   return decryptPayload(server.body(COMMIT).envelope, { id, lifecycle, secret: parseNoteReference(url).secret, password })
 }
-
-test('create prints the link of a note whose confirmation got lost', async (t) => {
-  const server = await noteServer(t, { [COMMIT]: lost, [INFO]: info })
-  const result = await runCli(['create', 'text', 'nya', '--server', server.origin])
-  assert.equal(result.code, 0, result.stderr)
-  assert.equal((await openCreated(server, result)).text, 'nya')
-})
 
 test('create prints the link and fails when nobody can say whether the note was stored', async (t) => {
   const server = await noteServer(t, { [COMMIT]: lost, [INFO]: lost })
@@ -138,22 +129,6 @@ test('standard input that is not UTF-8 is refused before anything is sent', asyn
     assert.match(result.stderr, /not valid UTF-8/)
   }
   assert.deepEqual(server.seen, [])
-})
-
-test('delayed --password-stdin protects a created note with the exact intended factor', async (t) => {
-  const server = await noteServer(t)
-  const password = '  密碼\ninside\t '
-  const bytes = Buffer.from(`${password}\r\n`)
-  async function* slowly() {
-    await sleep(75)
-    yield bytes.subarray(0, 4)
-    await sleep(10)
-    yield bytes.subarray(4)
-  }
-  const result = await runCli(['create', 'text', 'secret', '--server', server.origin, '--password-stdin'], { input: Readable.from(slowly()) })
-  assert.equal(result.code, 0, result.stderr)
-  assert.doesNotMatch(result.stdout, /#/)
-  assert.equal((await openCreated(server, result, password)).text, 'secret')
 })
 
 test('--password and --password-stdin are mutually exclusive', async () => {

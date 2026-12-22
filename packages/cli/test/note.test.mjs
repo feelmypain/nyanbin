@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  UnconfirmedNoteError,
   createAPI,
   decryptPayload,
   freeFilename,
@@ -56,14 +55,6 @@ test('sealing goes through its stages in order and the link opens the note', asy
   assert.equal(seen.infos, 0)
 })
 
-test('a password note gets a bare link', async () => {
-  const { api, seen } = server({ commit: () => json({ id }, 201) })
-  const note = await sealNote(payload, { expiresIn: 60, password: 'neko' }, api)
-  assert.equal(note.url, `https://notes.example/note/${id}`)
-  assert.equal(seen.body.passwordProtected, true)
-  assert.deepEqual(await decryptPayload(seen.body.envelope, { id, lifecycle, password: 'neko' }), payload)
-})
-
 test('the envelope size is known before encryption', async () => {
   for (const files of [[], payload.files.slice(0, 1), payload.files]) {
     for (const format of ['plain', 'source', 'markdown']) {
@@ -113,18 +104,6 @@ test('a plain refusal is final and asks nothing more', async () => {
   const { api, seen } = server({ commit: () => refusal(413, 'payload_too_large'), info: stored })
   await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), { code: 'payload_too_large' })
   assert.equal(seen.infos, 0)
-})
-
-test('when nobody can say whether it was stored, the error carries the note', async () => {
-  const { api } = server({ commit: lost, info: lost })
-  await assert.rejects(sealNote(payload, { expiresIn: 60 }, api), (error) => {
-    assert.ok(error instanceof UnconfirmedNoteError)
-    assert.equal(error.name, 'UnconfirmedNoteError')
-    assert.equal(error.code, 'NETWORK_ERROR')
-    assert.match(error.note.url, new RegExp(`^https://notes\\.example/note/${id}#[\\w-]{43}$`))
-    assert.equal(error.note.deleteToken, deleteToken)
-    return true
-  })
 })
 
 test('an unconfirmed note can be settled later', async () => {

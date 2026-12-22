@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { lstat, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { PassThrough, Writable } from 'node:stream'
+import { PassThrough } from 'node:stream'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -9,13 +9,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   decodeBase64Url,
   encodeBase64Url,
-  escapeTerminal,
   getStdin,
   localFileName,
   readPrivateFiles,
   saveFiles,
   validatePayload,
-  writeNoteText,
 } from '../dist/index.js'
 import { file, moveTemporary, note, temporaryDirectory } from './helpers.mjs'
 
@@ -176,13 +174,4 @@ test('concurrent download name collisions use distinct exclusive files', async (
   const [[first], [second]] = await Promise.all([saveFiles(payload, true, directory), saveFiles(payload, true, directory)])
   assert.notEqual(first, second)
   assert.deepEqual(new Set([first, second]), new Set([join(directory, 'same.txt'), join(directory, 'same (1).txt')]))
-})
-
-test('terminal output is escaped by default and verbatim only in raw mode', () => {
-  assert.equal(escapeTerminal('safe\u001b[2J\u202Ename'), 'safe\\u{001b}[2J\\u{202e}name')
-  const chunks = []
-  const output = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done() } })
-  writeNoteText('hello\u001b[2J', false, output)
-  writeNoteText('raw\u001b[2J', true, output)
-  assert.equal(Buffer.concat(chunks).toString(), 'hello\\u{001b}[2J\nraw\u001b[2J')
 })

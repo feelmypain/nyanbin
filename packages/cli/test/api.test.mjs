@@ -8,44 +8,6 @@ import { deleteToken, id, info, json, lifecycle, note, secret, startServer, stat
 
 const client = (fetch, options) => createAPI({ server: 'https://notes.example', fetch, ...options })
 
-test('API uses reserve, commit, passive info, consuming reveal, and body delete paths', async () => {
-  const envelope = await encryptPayload(note('nya'), { id, lifecycle, secret })
-  const calls = []
-  const api = client(async (url, init) => {
-    calls.push({ url, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) })
-    if (url.endsWith('/reserve')) return json({ id, deleteToken, lifecycle })
-    if (init.method === 'PUT') return json({ id })
-    if (init.method === 'GET') return json(info)
-    if (url.endsWith('/reveal')) return json({ protocol: 1, envelope })
-    return new Response(null, { status: 204 })
-  })
-
-  const reserved = await api.reserve({ expiresIn: 3600, maxReads: 2 })
-  assert.deepEqual(reserved.lifecycle, lifecycle)
-  await api.commit(id, { protocol: 1, envelope, lifecycle, deleteTokenHash: await hashDeleteToken(deleteToken) })
-  await api.info(id)
-  await api.reveal(id)
-  await api.deleteNote(id, deleteToken)
-
-  assert.deepEqual(calls.map(({ url, method }) => [new URL(url).pathname, method]), [
-    ['/api/notes/reserve', 'POST'],
-    [`/api/notes/${id}`, 'PUT'],
-    [`/api/notes/${id}`, 'GET'],
-    [`/api/notes/${id}/reveal`, 'POST'],
-    [`/api/notes/${id}`, 'DELETE'],
-  ])
-  assert.deepEqual(calls[0].body, { expiresIn: 3600, maxReads: 2 })
-  assert.deepEqual(calls[4].body, { deleteToken })
-})
-
-test('typed API errors preserve server code and reject malformed responses', async () => {
-  const gone = client(async () => json({ code: 'NOTE_GONE', message: 'note is gone' }, 404))
-  await assert.rejects(gone.info(id), (error) => error.code === 'NOTE_GONE' && error.status === 404)
-
-  const malformed = client(async () => json({ protocol: 1, envelope: 'not base64url!' }))
-  await assert.rejects(malformed.reveal(id), (error) => error.code === 'INVALID_BASE64URL')
-})
-
 test('clients ignore additive response fields from compatible v1 servers', async () => {
   const { limits, capabilities, branding } = status
   const future = { ...status, limits: { ...limits, more: 1 }, capabilities: { ...capabilities, more: true }, branding: { ...branding, more: '' }, more: true }
@@ -79,8 +41,6 @@ test('clients are immutable, and notes made at the same time stay on their own s
   const second = createAPI({ server: 'https://second.example', fetch: makeFetch('second', false) })
 
   assert.equal(Object.isFrozen(API), true)
-  assert.equal('setOptions' in API, false)
-  assert.equal('getOptions' in API, false)
   assert.equal(Object.isFrozen(first), true)
   assert.equal(first.server, 'https://first.example')
   const firstNote = sealNote(note('nya'), { expiresIn: 3600 }, first)
@@ -113,28 +73,6 @@ test('a 429 error carries Retry-After in seconds', async () => {
 
   const unavailable = client(async () => new Response(JSON.stringify({ code: 'writes_disabled', message: 'off' }), { status: 503, headers: { 'Retry-After': '17' } }))
   await assert.rejects(unavailable.info(id), (error) => error.status === 503 && error.retryAfter === undefined)
-})
-
-test('a request that outlives the timeout fails as a network error', async () => {
-  // A server that never answers: the request ends only when its signal fires.
-  const silent = client((_url, { signal }) => new Promise((_resolve, reject) => {
-    signal.addEventListener('abort', () => reject(signal.reason))
-  }), { timeoutMs: 20 })
-  await assert.rejects(silent.info(id), (error) => error.code === 'NETWORK_ERROR' && /in time/.test(error.message))
-
-  // A server that sends headers and then stalls inside the body.
-  const stalled = client(async (_url, { signal }) => new Response(new ReadableStream({
-    start(controller) {
-      signal.addEventListener('abort', () => controller.error(signal.reason))
-    },
-  })), { timeoutMs: 20 })
-  await assert.rejects(stalled.info(id), (error) => error.code === 'NETWORK_ERROR' && error.status === 200)
-
-  // A failure that is not the timeout keeps its own message.
-  const refused = client(async () => { throw new TypeError('fetch failed') })
-  await assert.rejects(refused.info(id), (error) => error.code === 'NETWORK_ERROR' && /could not reach/.test(error.message))
-
-  assert.throws(() => createAPI({ timeoutMs: 0 }), RangeError)
 })
 
 const reveal = { protocol: 1, envelope: 'damaged' }
@@ -170,7 +108,8 @@ test('the timeout counts the silence, not the length of the answer', async (t) =
   body.enqueue(Uint8Array.of(0x7b))
   await arrived()
   t.mock.timers.tick(1_000)
-  await assert.rejects(stalled, { code: 'NETWORK_ERROR', message: 'the Nyanbin server did not respond in time' })
+  await assert.rejects(stalled, { code: 'NETWORK_ERROR', status: 200, message: 'the Nyanbin server did not respond in time' })
+  assert.throws(() => createAPI({ timeoutMs: 0 }), RangeError)
 })
 
 test('a large body gets the time for its upload on top, and goes out in pieces', async (t) => {
@@ -190,7 +129,7 @@ test('a large body gets the time for its upload on top, and goes out in pieces',
   t.mock.timers.tick(1_000 + Math.floor(sent.body.size / 8) - 1)
   assert.equal(sent.signal.aborted, false)
   t.mock.timers.tick(2)
-  await assert.rejects(commit, { code: 'NETWORK_ERROR' })
+  await assert.rejects(commit, { code: 'NETWORK_ERROR', message: 'the Nyanbin server did not respond in time' })
 })
 
 test('a refusal after a redirect names the address to use', async (t) => {

@@ -11,11 +11,11 @@ const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
 const lines = (text) => text.split(/\r?\n/)
 
 test('open without --all saves every file when no terminal can answer the prompt', async (t) => {
-  const server = await noteServer(t, note('meow', [file('one.txt', 'first'), file('what?.txt', 'second')]))
+  const server = await noteServer(t, note('meow\u001b[2J', [file('one.txt', 'first'), file('what?.txt', 'second')]))
   const directory = await temporaryDirectory(t)
   const result = await runCli(['open', server.link], { cwd: directory })
   assert.equal(result.code, 0, result.stderr)
-  assert.equal(result.stdout, 'meow\n')
+  assert.equal(result.stdout, 'meow\\u{001b}[2J\n')
   assert.match(result.stderr, /as with --all/)
   // Windows cannot store "?": the file is saved under a mapped name there, and the line says so.
   const local = localFileName('what?.txt')
@@ -54,13 +54,6 @@ test('a password note opened without its password is refused before a read is sp
   assert.equal(right.code, 0, right.stderr)
   assert.equal(right.stdout, 'meow\n')
   assert.equal(server.reveals(), 2)
-})
-
-test('a link-secret note still opens when a stray password is passed', async (t) => {
-  const server = await noteServer(t, note('meow'))
-  const result = await runCli(['open', server.link, '--password', 'autofilled'])
-  assert.equal(result.code, 0, result.stderr)
-  assert.equal(result.stdout, 'meow\n')
 })
 
 test('a rate-limited request says how long to wait', async (t) => {

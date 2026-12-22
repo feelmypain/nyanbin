@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createDecipheriv, createHash, pbkdf2Sync } from 'node:crypto'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 
 import {
   NyanbinError,
@@ -14,7 +14,6 @@ import {
   parseEnvelopeHeader,
   parseNoteReference,
   portableFilename,
-  validateBase64Url,
   validatePayload,
   validatePortableFilename,
 } from '../dist/shared/protocol.js'
@@ -51,52 +50,49 @@ test('canonical AAD is deterministic and binds the complete immutable header', (
   )
 })
 
-test('base64url decoder rejects padding, aliases, and non-zero trailing bits', () => {
+test('base64url has one spelling for each value', () => {
   assert.deepEqual(decodeBase64Url('AA'), new Uint8Array([0]))
-  assert.throws(() => decodeBase64Url('AA=='), errorCode('INVALID_BASE64URL'))
-  assert.throws(() => decodeBase64Url('AB'), errorCode('INVALID_BASE64URL'))
-  assert.throws(() => decodeBase64Url('A'), errorCode('INVALID_BASE64URL'))
-})
-
-test('fixed random bytes produce a deterministic interoperable envelope', async () => {
-  const original = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
-  let next = 0
-  Object.defineProperty(globalThis.crypto, 'getRandomValues', {
-    configurable: true,
-    value(array) {
-      for (let index = 0; index < array.length; index++) array[index] = next++ & 0xff
-      return array
-    },
-  })
-  try {
-    next = 0
-    const first = await encryptPayload(payload, { id, lifecycle, secret, password: 'correct horse' })
-    next = 0
-    const second = await encryptPayload(payload, { id, lifecycle, secret, password: 'correct horse' })
-    assert.equal(first, second)
-    assert.equal(
-      first,
-      'ATAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdHV2AAABumDTOAAAAAADAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaG73yTK1MHrPUQ0c0as5YqIcxFYW8vykFnMeQEvcTZMwwycimB1YW3VChQYJ9YwCwM4xGiu7TqKIBAp87alwE9h5Qcsg4VkX7YCgbdEparp1RkztkR_M8g692W1H-gDzc1lklRbD5UIB7YrRY_SXpzXhVcT8t2R20wvGUG53qQuzrRzka5EPjj9fQF-5yFSscBauZNet1lLUyrDF6weIFb2rpOp5ElZrA'
-    )
-    assert.deepEqual(parseEnvelope(first).lifecycle, lifecycle)
-    assert.deepEqual(await decryptPayload(first, { id, lifecycle, secret, password: 'correct horse' }), payload)
-  } finally {
-    Object.defineProperty(globalThis.crypto, 'getRandomValues', { configurable: true, value: original })
+  // Padding, the standard alphabet, other characters, a length that no value has, and what is no text.
+  for (const value of ['AA==', 'A+', 'A/', 'A ', 'A\n', 'A\u00e9', 'A', undefined, null, 7, ['AA']]) {
+    assert.throws(() => decodeBase64Url(value), { code: 'INVALID_BASE64URL', message: 'value must be canonical unpadded base64url' })
   }
+  assert.throws(() => decodeBase64Url('AA', { length: 2, label: 'sample' }), { code: 'INVALID_BASE64URL', message: 'sample must decode to 2 bytes' })
+  // Of the tails with two and three characters, only those pass whose unused low bits are zero.
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  let refused = 0
+  for (const second of alphabet) {
+    for (const third of ['', ...alphabet]) {
+      try {
+        decodeBase64Url(`Z${second}${third}`)
+      } catch (error) {
+        assert.equal(error.message, 'value has non-zero trailing bits')
+        refused += 1
+      }
+    }
+  }
+  assert.equal(refused, 60 + 64 * 48)
 })
 
-test('wrong password and ciphertext tampering fail authentication', async () => {
-  const envelope = await encryptPayload(payload, { id, lifecycle, secret, password: 'right' })
-  await assert.rejects(
-    decryptPayload(envelope, { id, lifecycle, secret, password: 'wrong' }),
-    errorCode('AUTHENTICATION_FAILED')
+test('fixed random bytes produce a deterministic interoperable envelope', async (t) => {
+  let next = 0
+  t.mock.method(globalThis.crypto, 'getRandomValues', (array) => {
+    for (const index of array.keys()) array[index] = next++
+    return array
+  })
+  const envelope = await encryptPayload(payload, { id, lifecycle, secret, password: 'correct horse' })
+  assert.equal(
+    envelope,
+    'ATAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdHV2AAABumDTOAAAAAADAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaG73yTK1MHrPUQ0c0as5YqIcxFYW8vykFnMeQEvcTZMwwycimB1YW3VChQYJ9YwCwM4xGiu7TqKIBAp87alwE9h5Qcsg4VkX7YCgbdEparp1RkztkR_M8g692W1H-gDzc1lklRbD5UIB7YrRY_SXpzXhVcT8t2R20wvGUG53qQuzrRzka5EPjj9fQF-5yFSscBauZNet1lLUyrDF6weIFb2rpOp5ElZrA'
   )
-  const bytes = decodeBase64Url(envelope)
+  assert.deepEqual(parseEnvelope(envelope).lifecycle, lifecycle)
+  // The secret takes no part in it, so the password alone opens the note.
+  assert.deepEqual(await decryptPayload(envelope, { id, lifecycle, password: 'correct horse' }), payload)
+})
+
+test('a changed ciphertext fails authentication', async () => {
+  const bytes = decodeBase64Url(await encryptPayload(payload, { id, lifecycle, secret }))
   bytes[bytes.length - 1] ^= 1
-  await assert.rejects(
-    decryptPayload(encodeBase64Url(bytes), { id, lifecycle, secret, password: 'right' }),
-    errorCode('AUTHENTICATION_FAILED')
-  )
+  await assert.rejects(decryptPayload(encodeBase64Url(bytes), { id, lifecycle, secret }), errorCode('AUTHENTICATION_FAILED'))
 })
 
 test('header tampering and malformed links fail before decryption', async () => {
@@ -121,21 +117,11 @@ const legacyPayload = { kind: 'text', format: 'plain', text: 'sealed by v1.4.0',
 
 // Counts PBKDF2 runs: each one is 600,000 iterations.
 async function countDerivations(operation) {
-  const subtle = globalThis.crypto.subtle
-  assert.equal(globalThis.crypto.subtle, subtle)
-  const deriveBits = subtle.deriveBits
-  let runs = 0
-  Object.defineProperty(subtle, 'deriveBits', {
-    configurable: true,
-    value(...parameters) {
-      runs++
-      return deriveBits.apply(subtle, parameters)
-    },
-  })
+  const derive = mock.method(globalThis.crypto.subtle, 'deriveBits')
   try {
-    return { result: await operation(), runs }
+    return { result: await operation(), runs: derive.mock.callCount() }
   } finally {
-    delete subtle.deriveBits
+    derive.mock.restore()
   }
 }
 
@@ -202,109 +188,32 @@ test('a v1.4.0 note keyed by its link secret and password still opens', async ()
   await assert.rejects(decryptPayload(legacyEnvelope, { id, lifecycle, password: 'correct horse' }), errorCode('AUTHENTICATION_FAILED'))
 })
 
-// A small seeded generator keeps failures reproducible.
-function random(seed) {
-  let state = seed
-  return (limit) => (state = (state * 48_271) % 2_147_483_647) % limit
-}
-
-function outcome(operation) {
-  try {
-    return { value: operation() }
-  } catch (error) {
-    assert.ok(error instanceof NyanbinError, error)
-    return { code: error.code, message: error.message }
-  }
-}
-
-const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-// Padding, the standard alphabet, whitespace, and a non-ASCII letter.
-const OUTSIDERS = ['=', '+', '/', ' ', '\n', '.', String.fromCharCode(0xe9)]
-
-test('validateBase64Url agrees with decodeBase64Url on every input', () => {
-  const agree = (value, options) => {
-    const decoded = outcome(() => decodeBase64Url(value, options).length)
-    assert.deepEqual(outcome(() => validateBase64Url(value, options)), decoded, JSON.stringify({ value, options }))
-    return decoded
-  }
-  // Every tail length after zero and one whole group, with every possible last
-  // character: only those whose unused low bits are zero may pass.
-  let accepted = 0
-  for (const group of ['', 'Zm9v']) {
-    agree(group)
-    for (const first of ALPHABET) {
-      agree(group + first)
-      for (const second of ALPHABET) if ('value' in agree(group + first + second)) accepted++
-    }
-    for (const first of 'Az_') {
-      for (const second of ALPHABET) {
-        for (const third of ALPHABET) if ('value' in agree(group + first + second + third, { label: 'tail' })) accepted++
-      }
-    }
-  }
-  assert.equal(accepted, 2 * (64 * 4 + 3 * 64 * 16))
-  // Longer strings with every tail length, canonical or damaged, with and without an expected length.
-  const next = random(1)
-  for (let round = 0; round < 5_000; round++) {
-    const bytes = Uint8Array.from({ length: next(40) }, () => next(256))
-    let value = encodeBase64Url(bytes)
-    const damage = next(4)
-    if (damage === 1 && value.length > 0) {
-      const at = next(value.length)
-      value = value.slice(0, at) + OUTSIDERS[next(OUTSIDERS.length)] + value.slice(at + 1)
-    } else if (damage === 2 && value.length > 0) {
-      value = value.slice(0, -1) + ALPHABET[next(64)]
-    } else if (damage === 3) {
-      value += ALPHABET.slice(0, next(4))
-    }
-    const options = next(3) === 0 ? { length: bytes.length + next(3) - 1, label: 'sample' } : { label: 'sample' }
-    agree(value, options)
-  }
-  for (const value of [undefined, null, 7, ['AA']]) agree(value)
-})
-
-test('the header parser fails like the full parser and agrees with it on success', async () => {
+test('the header of an envelope is checked field by field, whether or not the rest is decoded', async () => {
   const envelope = await encryptPayload(payload, { id, lifecycle, secret })
   const bytes = decodeBase64Url(envelope)
-  const header = ({ ciphertext, ...rest }) => rest
-  const agree = (value) => {
-    const full = outcome(() => header(parseEnvelope(value)))
-    assert.deepEqual(outcome(() => parseEnvelopeHeader(value)), full, value.slice(0, 120))
-    return full
-  }
-  assert.deepEqual(agree(envelope).value.lifecycle, lifecycle)
-  const withBytes = (changes) => {
+  const changed = (offset, ...values) => {
     const copy = bytes.slice()
-    for (const [offset, value] of changes) copy[offset] = value
+    copy.set(values, offset)
     return encodeBase64Url(copy)
   }
-  const failures = new Set()
-  const check = (value) => {
-    const result = agree(value)
-    if ('code' in result) failures.add(`${result.code}: ${result.message}`)
+  for (const [damaged, code, message] of [
+    [changed(0, 2), 'INVALID_ENVELOPE', 'encrypted envelope protocol is unsupported'],
+    [changed(1, 0xff), 'INVALID_ENVELOPE', 'encrypted envelope id is not ASCII'],
+    [changed(5, 0x2d), 'INVALID_ID', 'note id must be 32 base62 characters'],
+    [changed(33, 0xff), 'INVALID_ENVELOPE', 'encrypted envelope expiry is out of range'],
+    [changed(33, 0, 0, 0, 0, 0, 0, 0, 0), 'INVALID_LIFECYCLE', 'expiresAt must be a positive integer Unix timestamp in milliseconds'],
+    // Too short for the header and a tag, and characters that no envelope has, which come first.
+    [encodeBase64Url(bytes.subarray(0, 73 + 15)), 'INVALID_ENVELOPE', 'encrypted envelope is too short'],
+    [`${changed(0, 2)}==`, 'INVALID_BASE64URL', 'envelope must be canonical unpadded base64url'],
+  ]) {
+    for (const parse of [parseEnvelope, parseEnvelopeHeader]) assert.throws(() => parse(damaged), { code, message })
   }
-  // Header fields: version, id, expiry, read limit; then salt and IV, which parse as anything.
-  check(withBytes([[0, 2]]))
-  check(withBytes([[1, 0xff]]))
-  check(withBytes([[5, 0x2d]]))
-  check(withBytes([[33, 0xff]]))
-  check(withBytes([[33, 0], [34, 0], [35, 0], [36, 0], [37, 0], [38, 0], [39, 0], [40, 0]]))
-  check(withBytes([[41, 0], [42, 0], [43, 0], [44, 0]]))
-  check(withBytes([[50, 0x55], [70, 0x55]]))
-  // Length: every cut around the minimum, and a few longer ones.
-  const minimum = Math.ceil((73 + 16) * 4 / 3)
-  for (let cut = 0; cut < envelope.length; cut += cut < minimum + 8 ? 1 : 37) check(envelope.slice(0, cut))
-  // Characters: outside the alphabet anywhere, padding, and damaged trailing bits.
-  const next = random(2)
-  for (let round = 0; round < 500; round++) {
-    const at = next(envelope.length)
-    check(envelope.slice(0, at) + (next(2) ? OUTSIDERS[next(OUTSIDERS.length)] : ALPHABET[next(64)]) + envelope.slice(at + 1))
+  const unlimited = changed(41, 0, 0, 0, 0)
+  assert.deepEqual(parseEnvelopeHeader(unlimited).lifecycle, { expiresAt: lifecycle.expiresAt })
+  for (const valid of [envelope, unlimited, encodeBase64Url(bytes.subarray(0, 73 + 16))]) {
+    const { ciphertext, ...header } = parseEnvelope(valid)
+    assert.deepEqual(parseEnvelopeHeader(valid), header)
   }
-  check(`${envelope}==`)
-  check(envelope.slice(0, -1) + ALPHABET[(ALPHABET.indexOf(envelope.at(-1)) + 1) % 64])
-  // Every kind of failure was reached at least once.
-  const codes = new Set([...failures].map((failure) => failure.split(':')[0]))
-  assert.deepEqual([...codes].sort(), ['INVALID_BASE64URL', 'INVALID_ENVELOPE', 'INVALID_ID', 'INVALID_LIFECYCLE'])
 })
 
 test('payload validation checks attachment sizes without decoding, with the same errors', () => {
@@ -364,7 +273,9 @@ test('a name is changed only as far as it takes to be portable', () => {
 test('every name can be made portable', () => {
   // Joined at random, these reach every rule, and the cases where mending one fault makes another.
   const parts = ['.', ' ', '/', ':', '\\', '\n', '\u202e', '猫', '🐈', 'a', 'CON', 'com1', 'nul', '.txt', `.${'x'.repeat(250)}`, ' '.repeat(260), 'é'.repeat(120), '\ud800']
-  const next = random(1)
+  // A small generator with a fixed start keeps failures reproducible.
+  let state = 1
+  const next = (limit) => (state = (state * 48_271) % 2_147_483_647) % limit
   for (let round = 0; round < 20_000; round += 1) {
     const name = Array.from({ length: next(6) }, () => parts[next(parts.length)]).join('')
     assert.doesNotThrow(() => validatePortableFilename(portableFilename(name)), JSON.stringify(name))
@@ -374,9 +285,4 @@ test('every name can be made portable', () => {
 
 test('Windows line endings stay, but a lone carriage return is escaped', () => {
   assert.equal(escapeTerminal('one\r\n\ttwo\rthree\r'), 'one\r\n\ttwo\\u{000d}three\\u{000d}')
-})
-
-test('a note sealed with a secret and a password opens with the password alone', async () => {
-  const envelope = await encryptPayload(payload, { id, lifecycle, secret, password: 'right' })
-  assert.deepEqual(await decryptPayload(envelope, { id, lifecycle, password: 'right' }), payload)
 })

@@ -33,7 +33,12 @@ test('the link appears although the answer to the upload was lost', async ({ pag
 })
 
 test('an upload that was cut off is sent once more', async ({ page }) => {
-  await page.route(NOTE, (route) => route.abort(), { times: 1 })
+  let cutOff = false
+  await page.route(NOTE, async (route) => {
+    if (cutOff) return route.continue()
+    cutOff = true
+    await route.abort()
+  })
   const link = await createNoteSuccessfully(page, { text: 'Arrived at the second try.' })
   expect(await readsLeft(parseNoteLink(link))).toBe(1)
 })

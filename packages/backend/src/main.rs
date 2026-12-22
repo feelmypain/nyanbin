@@ -56,10 +56,6 @@ async fn main() {
 async fn run() -> Result<(), String> {
     let config = Config::from_env()?;
     let store = Store::connect(&config).await?;
-    store
-        .ping()
-        .await
-        .map_err(|_| "Valkey readiness check failed".to_string())?;
     for warning in config.warnings() {
         eprintln!("warning: {warning}");
     }

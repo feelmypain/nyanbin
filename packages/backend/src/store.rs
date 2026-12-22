@@ -7,18 +7,17 @@
 //! - gone: neither key exists, after the last read, a delete, a revocation,
 //!   or the expiry that Valkey enforces on the key itself.
 
-use redis::{
-    Cmd, FromRedisValue, Pipeline, RedisResult, Script, ScriptInvocation,
-    aio::{ConnectionManager, ConnectionManagerConfig},
-};
-use std::{future::Future, str::FromStr, sync::LazyLock, time::Duration};
-use tokio::time::timeout;
+mod connection;
+
+use redis::{Cmd, FromRedisValue, Pipeline, Script, ScriptInvocation};
+use std::{str::FromStr, sync::LazyLock, time::Duration};
 
 use crate::{
     config::{Config, PROTOCOL_VERSION, SMALL_NOTE_BYTES},
     note::{CommitRequest, InfoLifecycle, InfoResponse, decoded_len},
     rate_limit::Operation,
 };
+use connection::Connection;
 
 /// Starts every script. `ARGV[1]` is always the key prefix.
 const COMMON_LUA: &str = r#"
@@ -480,32 +479,24 @@ fn read_count(value: &str) -> Result<Option<u32>, StoreError> {
     (!value.is_empty()).then(|| number(value)).transpose()
 }
 
-#[derive(Clone)]
 pub struct Store {
-    manager: ConnectionManager,
+    connection: Connection,
     prefix: String,
     timeout: Duration,
 }
 
 impl Store {
     pub async fn connect(config: &Config) -> Result<Self, String> {
-        let client = redis::Client::open(config.redis_url.as_str())
+        let connection = Connection::new(&config.redis_url, config.redis_timeout)
             .map_err(|_| "invalid NYANBIN_REDIS_URL".to_string())?;
-        // The manager's built-in defaults (500 ms per response, 1 s per
-        // connection attempt) would otherwise cap the configured timeout.
-        let manager_config = ConnectionManagerConfig::new()
-            .set_connection_timeout(Some(config.redis_timeout))
-            .set_response_timeout(Some(config.redis_timeout));
-        let connecting = ConnectionManager::new_with_config(client, manager_config);
-        let manager = timeout(config.redis_timeout, connecting)
-            .await
-            .map_err(|_| "timed out connecting to Valkey".to_string())?
-            .map_err(|_| "could not connect to Valkey".to_string())?;
-        Ok(Self {
-            manager,
+        let store = Self {
+            connection,
             prefix: config.redis_prefix.clone(),
             timeout: config.redis_timeout,
-        })
+        };
+        let answer = store.ping().await;
+        answer.map_err(|_| "could not connect to Valkey".to_string())?;
+        Ok(store)
     }
 
     fn key(&self, kind: &str, name: &str) -> String {
@@ -516,24 +507,14 @@ impl Store {
         self.key("switch", switch.name())
     }
 
-    async fn timed<T>(
-        &self,
-        answer: impl Future<Output = RedisResult<T>>,
-    ) -> Result<T, StoreError> {
-        timeout(self.timeout, answer)
-            .await
-            .map_err(|_| StoreError)?
-            .map_err(|_| StoreError)
-    }
-
     async fn query<T: FromRedisValue>(&self, command: &Cmd) -> Result<T, StoreError> {
-        self.timed(command.query_async(&mut self.manager.clone()))
-            .await
+        let send = |mut manager| async move { command.query_async(&mut manager).await };
+        self.connection.ask(self.timeout, send).await
     }
 
     async fn query_all<T: FromRedisValue>(&self, commands: &Pipeline) -> Result<T, StoreError> {
-        self.timed(commands.query_async(&mut self.manager.clone()))
-            .await
+        let send = |mut manager| async move { commands.query_async(&mut manager).await };
+        self.connection.ask(self.timeout, send).await
     }
 
     fn call(&self, script: &'static Script) -> ScriptInvocation<'static> {
@@ -541,8 +522,8 @@ impl Store {
     }
 
     async fn run<T: FromRedisValue>(&self, call: &ScriptInvocation<'_>) -> Result<T, StoreError> {
-        self.timed(call.invoke_async(&mut self.manager.clone()))
-            .await
+        let send = |mut manager| async move { call.invoke_async(&mut manager).await };
+        self.connection.ask(self.timeout, send).await
     }
 
     pub async fn ping(&self) -> Result<(), StoreError> {

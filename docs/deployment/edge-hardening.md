@@ -47,6 +47,11 @@ server {
     ssl_client_certificate /etc/nginx/cloudflare-origin-pull-ca.pem;
     ssl_verify_client on;
 
+    # --- Logs ---
+    # Both logs name the client and, in the path, the note. See the notes below.
+    access_log off;
+    error_log /var/log/nginx/error.log crit;
+
     # --- Body size ---
     # NYANBIN_MAX_ENVELOPE_BYTES limits the *decoded* envelope; the JSON body
     # carries base64url (×4/3) plus field overhead. For the 1 MiB default,
@@ -110,7 +115,7 @@ Notes:
 - Do not add response caching, request coalescing, or retry-on-error for `/api/` — reveal consumes a read and must reach the app exactly as sent.
 - The app closes a connection that is idle for 30 seconds. If nginx keeps connections to the app open, which it does by default for an `upstream` block since version 1.29.7, set `keepalive_timeout 25s;` in that block. Otherwise a request can meet a connection that the app is just closing.
 - nginx receives an upload completely before it passes it on, as some CDNs do, and the app's reservation has to last that long. If you allow large notes, raise `NYANBIN_RESERVATION_TTL_SECONDS` for visitors with a slow line.
-- Keep note IDs and short codes out of the access log, so that a leaked log cannot be matched with notes. They are in the paths `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Write a shortened path with a mapped log variable, or turn the log off with `access_log off;`.
+- Keep note IDs and short codes out of the logs, so that a leaked log cannot be matched with notes. They are in the paths `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. If you need an access log, write a shortened path with a mapped log variable. The error log cannot be shortened. At the level `error`, it names the client and the path for every failure and every throttled request, and at the usual `notice` also for every upload over 16 KB. Use those levels only while you look for a fault.
 
 ## Post-quantum TLS
 

@@ -95,7 +95,7 @@ The app reads the header from the right, skips the listed addresses, and takes t
 
 ### Logs
 
-The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
+The app writes no request log, only startup messages and warnings. Proxies and CDNs usually do write one, and it holds the addresses of visitors beside the note IDs and short codes in `/api/notes/…`, `/api/short/…`, `/note/…`, and `/s/…`. Turn it off, or shorten these paths and delete the log soon. nginx's error log holds both too, by default for every upload over 16 KB; `error_log … crit;` prevents that, as in the examples. Never log request or response bodies: they contain encrypted notes and delete tokens. Tell your visitors what you log and for how long.
 
 ### Check the result
 

@@ -186,6 +186,10 @@ test('leaving asks first while the note is being created', async ({ page }) => {
 })
 
 test('a draft survives a look at another page', async ({ page }) => {
+  // The logo leads to this page, where the note goes on. So there still is something to lose.
+  await home(page).click()
+  await page.getByTestId('leave-confirm').click()
+  await expect(dialog).toBeHidden()
   await page.goto('/')
   await page.getByTestId('text-field').fill('Half a thought')
   await page.getByTestId('format-markdown').check()

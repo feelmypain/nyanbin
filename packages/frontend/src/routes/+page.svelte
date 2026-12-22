@@ -84,7 +84,8 @@
 	})
 	// The logo leads to a new note, from this page as well.
 	afterNavigate(() => {
-		if (composer.state !== 'sealing') composer = { state: 'editing' }
+		if (composer.state === 'sealing') leaving.guard(LOSSES.sealing)
+		else composer = { state: 'editing' }
 	})
 
 	const forgetProblem = () => {

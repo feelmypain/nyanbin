@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { createServer } from 'node:http'
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { lstat, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import {
   decodeBase64Url,
-  decryptPayload,
   encodeBase64Url,
   escapeTerminal,
   getStdin,
@@ -20,18 +17,13 @@ import {
   validatePayload,
   writeNoteText,
 } from '../dist/index.js'
-import { moveTemporary } from './helpers.mjs'
+import { moveTemporary, temporaryDirectory } from './helpers.mjs'
 
 function privateFile(name, contents = 'nya', type = 'text/plain') {
   const bytes = Buffer.from(contents)
   return { name, type, size: bytes.length, data: encodeBase64Url(bytes) }
 }
 function payload(files, text = '') { return { kind: 'text', format: 'plain', text, files } }
-async function temporaryDirectory(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'nyanbin-cli-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  return directory
-}
 // Windows lets only privileged or developer-mode accounts create symbolic
 // links. Skips the test (and returns false) where that is refused.
 async function symlinkOrSkip(t, target, path) {
@@ -48,29 +40,22 @@ async function symlinkOrSkip(t, target, path) {
 function directoryLink(target, path) {
   return symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 }
-async function runCli(arguments_, inputChunks = []) {
-  const child = spawn(process.execPath, [resolve('dist/cli.js'), ...arguments_], { cwd: resolve('.'), stdio: ['pipe', 'pipe', 'pipe'] })
-  const stdout = [], stderr = []
-  child.stdout.on('data', (chunk) => stdout.push(chunk))
-  child.stderr.on('data', (chunk) => stderr.push(chunk))
-  for (const { delay, chunk } of inputChunks) {
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, delay))
-    child.stdin.write(chunk)
+
+// What getStdin makes of parts that arrive one after the other. Without a pause it would read them as one.
+async function readParts(...parts) {
+  const input = new PassThrough()
+  const reading = getStdin(input)
+  for (const part of parts) {
+    await sleep(5)
+    input.write(part)
   }
-  child.stdin.end()
-  const [code] = await once(child, 'exit')
-  return { code, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() }
+  input.end()
+  return reading
 }
 
 test('password stdin waits for EOF and preserves chunks except one final line ending', async () => {
-  const input = new PassThrough()
   const bytes = Buffer.from('  密碼\ninside\t \r\n')
-  const reading = getStdin(input)
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
-  input.write(bytes.subarray(0, 3))
-  input.write(bytes.subarray(3, 5))
-  input.end(bytes.subarray(5))
-  assert.equal(await reading, '  密碼\ninside\t ')
+  assert.equal(await readParts(bytes.subarray(0, 3), bytes.subarray(3, 5), bytes.subarray(5)), '  密碼\ninside\t ')
 })
 
 test('password stdin fails closed on stream errors', async () => {
@@ -83,76 +68,13 @@ test('password stdin fails closed on stream errors', async () => {
 
 test('password stdin drops one leading byte order mark, as Windows PowerShell 5.1 pipes it', async () => {
   const bom = Buffer.from([0xef, 0xbb, 0xbf])
-  const read = async (...chunks) => {
-    const input = new PassThrough()
-    const reading = getStdin(input)
-    for (const chunk of chunks) input.write(chunk)
-    input.end()
-    return reading
-  }
-  assert.equal(await read(bom, Buffer.from('pw\r\n')), 'pw')
+  assert.equal(await readParts(bom, Buffer.from('pw\r\n')), 'pw')
   // Split across chunks, the mark still decodes as one character.
-  assert.equal(await read(bom.subarray(0, 1), bom.subarray(1), Buffer.from('  pw ')), '  pw ')
+  assert.equal(await readParts(bom.subarray(0, 1), bom.subarray(1), Buffer.from('  pw ')), '  pw ')
   // Only the first: a second mark, or one later on, is part of the password.
-  assert.equal(await read(bom, bom, Buffer.from('pw')), `${String.fromCharCode(0xfeff)}pw`)
-  assert.equal(await read(Buffer.from('p'), bom, Buffer.from('w')), `p${String.fromCharCode(0xfeff)}w`)
-  assert.equal(await read(bom, Buffer.from('\n')), '')
-})
-
-// Answers status, reserve, and commit for one note; `committed` is the create request.
-async function createNoteServer(t, { id, deleteToken, lifecycle }) {
-  const state = { origin: '', committed: undefined }
-  const server = createServer(async (request, response) => {
-    const body = []
-    for await (const chunk of request) body.push(chunk)
-    response.setHeader('Content-Type', 'application/json')
-    if (request.url === '/api/status') response.end(JSON.stringify({ protocol: 1, version: '1.0.0', limits: { maxEnvelopeBytes: 10_000_000, maxExpiresIn: 86_400, maxReads: 100 }, defaults: { expiresIn: 3600, maxReads: 2 }, capabilities: { files: true, passwords: true, formats: ['plain', 'source', 'markdown'] }, branding: { name: '', description: '', logoUrl: '', imprintUrl: '', abuseContact: '' } }))
-    else if (request.url === '/api/notes/reserve') response.end(JSON.stringify({ id, deleteToken, lifecycle }))
-    else if (request.url === `/api/notes/${id}` && request.method === 'PUT') { state.committed = JSON.parse(Buffer.concat(body).toString()); response.end(JSON.stringify({ id })) }
-    else { response.statusCode = 404; response.end(JSON.stringify({ code: 'NOT_FOUND', message: 'not found' })) }
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => new Promise((resolveClose) => server.close(resolveClose)))
-  state.origin = `http://127.0.0.1:${server.address().port}`
-  return state
-}
-
-test('delayed --password-stdin protects a created note with the exact intended factor', async (t) => {
-  const id = '0123456789abcdefghijklmnopqrstuv'
-  const deleteToken = encodeBase64Url(new Uint8Array(32).fill(7))
-  const lifecycle = { expiresAt: Date.now() + 3_600_000, maxReads: 2 }
-  const server = await createNoteServer(t, { id, deleteToken, lifecycle })
-  const password = '  密碼\ninside\t '
-  const bytes = Buffer.from(`${password}\r\n`)
-  const result = await runCli(['create', 'text', 'secret', '--server', server.origin, '--password-stdin'], [{ delay: 75, chunk: bytes.subarray(0, 4) }, { delay: 10, chunk: bytes.subarray(4) }])
-  assert.equal(result.code, 0, result.stderr)
-  const { committed } = server
-  assert.ok(committed)
-  const noteUrl = new URL(/^Note: (.+)$/m.exec(result.stdout)?.[1])
-  assert.equal(noteUrl.hash, '')
-  assert.equal((await decryptPayload(committed.envelope, { id, lifecycle, password })).text, 'secret')
-  await assert.rejects(decryptPayload(committed.envelope, { id, lifecycle }))
-})
-
-test('create file sends attachments through the bin, Windows included', async (t) => {
-  const id = '0123456789abcdefghijklmnopqrstuv'
-  const lifecycle = { expiresAt: Date.now() + 3_600_000, maxReads: 2 }
-  const server = await createNoteServer(t, { id, deleteToken: encodeBase64Url(new Uint8Array(32).fill(7)), lifecycle })
-  const directory = await temporaryDirectory(t)
-  await writeFile(join(directory, 'report.txt'), 'quarterly nya')
-  await writeFile(join(directory, 'empty.bin'), '')
-  const result = await runCli(['create', 'file', join(directory, 'report.txt'), join(directory, 'empty.bin'), '--server', server.origin])
-  assert.equal(result.code, 0, result.stderr)
-  const secret = decodeBase64Url(new URL(/^Note: (.+)$/m.exec(result.stdout)?.[1]).hash.slice(1))
-  const opened = await decryptPayload(server.committed.envelope, { id, lifecycle, secret })
-  assert.deepEqual(opened.files, [privateFile('report.txt', 'quarterly nya'), privateFile('empty.bin', '', 'application/octet-stream')])
-})
-
-test('--password and --password-stdin are mutually exclusive', async () => {
-  const result = await runCli(['create', 'text', 'secret', '--password', 'one', '--password-stdin'])
-  assert.notEqual(result.code, 0)
-  assert.match(result.stderr, /cannot be used with option/)
+  assert.equal(await readParts(bom, bom, Buffer.from('pw')), `${String.fromCharCode(0xfeff)}pw`)
+  assert.equal(await readParts(Buffer.from('p'), bom, Buffer.from('w')), `p${String.fromCharCode(0xfeff)}w`)
+  assert.equal(await readParts(bom, Buffer.from('\n')), '')
 })
 
 test('protocol accepts ordinary Unicode names and rejects terminal or non-portable metadata', () => {

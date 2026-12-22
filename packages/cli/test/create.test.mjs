@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
+import { parseDuration } from '../dist/utils/parsers.js'
 import { deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, withCtrlC } from './helpers.mjs'
 
 const RESERVE = 'POST /api/notes/reserve'
@@ -83,6 +86,36 @@ test('a script gets the two lines of a new note and nothing on standard error', 
   assert.equal(result.stderr, '')
 })
 
+test('a duration is in seconds, or in the unit behind it', () => {
+  assert.deepEqual(['90', '90s', '30m', '12h', '7d'].map((value) => parseDuration(value)), [90, 90, 1_800, 43_200, 604_800])
+})
+
+test('create text and create file make the note that their options describe', async (t) => {
+  const directory = await temporaryDirectory(t)
+  await writeFile(join(directory, 'report.txt'), 'quarterly nya')
+  await writeFile(join(directory, 'empty.bin'), '')
+  const files = [
+    { name: 'report.txt', type: 'text/plain', size: 13, data: Buffer.from('quarterly nya').toString('base64url') },
+    { name: 'empty.bin', type: 'application/octet-stream', size: 0, data: '' },
+  ]
+  for (const [args, note] of [
+    [['text', 'nya'], { format: 'plain', text: 'nya', files: [] }],
+    [['text', 'nya', '--format', 'source'], { format: 'source', text: 'nya', files: [] }],
+    [['text', 'nya', '--format', 'markdown', '--file', 'report.txt', '--file', 'empty.bin'], { format: 'markdown', text: 'nya', files }],
+    [['file', 'report.txt', 'empty.bin'], { format: 'plain', text: '', files }],
+  ]) {
+    const server = await noteServer(t)
+    const options = ['--expires', '2h', '--max-reads', '7', '--password', 'neko', '--server', server.origin]
+    const result = await runCli(['create', ...args, ...options], { cwd: directory })
+    assert.equal(result.code, 0, result.stderr)
+    assert.deepEqual(server.body(RESERVE), { expiresIn: 7_200, maxReads: 7 })
+    // The password alone opens the note, so there is no secret in its link.
+    assert.equal(server.body(COMMIT).passwordProtected, true)
+    assert.equal(TWO_LINES.exec(result.stdout)[1], `${server.origin}/note/${id}`)
+    assert.deepEqual(await openCreated(server, result, 'neko'), { kind: 'text', ...note })
+  }
+})
+
 test('create text - takes the text from standard input exactly as it arrives', async (t) => {
   const server = await noteServer(t)
   const text = '\uFEFF{"user":"ann"}\r\n\n  密碼 \r\n'
@@ -103,6 +136,28 @@ test('standard input that is not UTF-8 is refused before anything is sent', asyn
     assert.match(result.stderr, /not valid UTF-8/)
   }
   assert.deepEqual(server.seen, [])
+})
+
+test('delayed --password-stdin protects a created note with the exact intended factor', async (t) => {
+  const server = await noteServer(t)
+  const password = '  密碼\ninside\t '
+  const bytes = Buffer.from(`${password}\r\n`)
+  async function* slowly() {
+    await sleep(75)
+    yield bytes.subarray(0, 4)
+    await sleep(10)
+    yield bytes.subarray(4)
+  }
+  const result = await runCli(['create', 'text', 'secret', '--server', server.origin, '--password-stdin'], { input: Readable.from(slowly()) })
+  assert.equal(result.code, 0, result.stderr)
+  assert.doesNotMatch(result.stdout, /#/)
+  assert.equal((await openCreated(server, result, password)).text, 'secret')
+})
+
+test('--password and --password-stdin are mutually exclusive', async () => {
+  const result = await runCli(['create', 'text', 'secret', '--password', 'one', '--password-stdin'])
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /cannot be used with option/)
 })
 
 test('a password with a line break inside works, with a warning about the web app', async (t) => {

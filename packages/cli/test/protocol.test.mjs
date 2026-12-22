@@ -107,6 +107,10 @@ test('header tampering and malformed links fail before decryption', async () => 
     decryptPayload(encodeBase64Url(bytes), { id, lifecycle, secret }),
     errorCode('INVALID_ENVELOPE')
   )
+  // Nor may a server tell of another lifecycle than the one that was sealed.
+  for (const other of [{ expiresAt: lifecycle.expiresAt + 1 }, { maxReads: 2 }]) {
+    await assert.rejects(decryptPayload(envelope, { id, lifecycle: { ...lifecycle, ...other }, secret }), errorCode('INVALID_ENVELOPE'))
+  }
 })
 
 // Made by the v1.4.0 protocol code with the fixed random bytes 0, 1, 2, ...:

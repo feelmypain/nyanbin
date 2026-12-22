@@ -69,12 +69,13 @@ export const withCtrlC = {
   nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent("process.once('message', () => { process.disconnect(); process.emit('SIGINT') })")}`],
 }
 
-/** Runs the CLI to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise. */
+/** Runs the CLI to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise. `input` is text, bytes or a stream. */
 export async function runCli(args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], nodeArgs = [], onStart } = {}) {
   const child = spawn(process.execPath, [...nodeArgs, resolve('dist/cli.js'), ...args], { cwd, stdio })
   const output = { stdout: [], stderr: [] }
   for (const name of ['stdout', 'stderr']) child[name]?.on('data', (chunk) => output[name].push(chunk))
-  child.stdin.end(input)
+  if (input.pipe) input.pipe(child.stdin)
+  else child.stdin.end(input)
   onStart?.(child)
   const [code] = await once(child, 'close')
   return { code, stdout: Buffer.concat(output.stdout).toString(), stderr: Buffer.concat(output.stderr).toString() }

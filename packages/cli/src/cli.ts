@@ -13,7 +13,7 @@ import { UnconfirmedNoteError, type SealStage, type SealedNote } from './shared/
 import { TEXT_FORMATS, escapeTerminalLine, type Lifecycle, type TextFormat } from './shared/protocol.js'
 import { parseDuration, parseFile, parseMaxReads } from './utils/parsers.js'
 import { getStdin, getStdinText } from './utils/stdin.js'
-import { errorMessage, resolveLifecycle, writeAll } from './utils/utils.js'
+import { errorMessage, remark, resolveLifecycle, writeAll } from './utils/utils.js'
 
 const defaultServer = process.env['NYANBIN_SERVER'] || 'https://nyan.ist'
 const server = new Option('-s, --server <url>', 'Nyanbin server URL').default(defaultServer)
@@ -27,7 +27,7 @@ const openPasswordStdin = new Option('--password-stdin', 'read that password fro
 const format = new Option('-f, --format <format>', 'text format').choices(TEXT_FORMATS).default('plain' as const)
 const attachments = new Option('--file <path>', 'attach a file (repeatable)').argParser(parseFile).default([] as string[])
 const raw = new Option('--raw', 'write decrypted note text verbatim (unsafe on untrusted terminals)').default(false)
-const all = new Option('-a, --all', 'save every file without asking (always the case without a terminal)').default(false)
+const all = new Option('-a, --all', 'save every file without asking (always the case in a script or a pipe)').default(false)
 const deleteToken = new Option('-t, --delete-token <token>', 'creator delete token').makeOptionMandatory()
 const link = new Argument('<url>', 'Nyanbin note link or short link')
 /** Ctrl-C, and what `kill` and `timeout` send. */
@@ -79,15 +79,14 @@ async function createNote(text: string, files: string[], options: CreateOptions)
   const api = createAPI({ server: options.server, signal: interrupt.signal })
   const password = await readPassword(options)
   if (password && /[\r\n]/.test(password)) {
-    console.error("Warning: this password has a line break inside. The web app's password field cannot enter one, so only the CLI can open the note.")
+    remark("Warning: this password has a line break inside. The web app's password field cannot enter one, so only the CLI can open the note.")
   }
   const status = await api.status()
   const lifecycle = resolveLifecycle({ expiresIn: options.expires, maxReads: options.maxReads }, status)
   try {
     const note = await upload(text, { ...lifecycle, password, format: options.format, files, maxEnvelopeBytes: status.limits.maxEnvelopeBytes, onStage }, api)
     await printNote(note)
-    // Only for people: Windows PowerShell can end a script at the first line on a redirected standard error.
-    if (process.stderr.isTTY) console.error(describeLifecycle(note.lifecycle))
+    remark(describeLifecycle(note.lifecycle))
   } catch (error) {
     if (error instanceof UnconfirmedNoteError) await printNote(error.note)
     throw error
@@ -178,9 +177,9 @@ program
   .addOption(raw)
   .action(async (url, options) => {
     const password = await readPassword(options)
-    // The first Ctrl-C ends only the request: an interrupted reveal may have used the read, and what it brought exists nowhere else.
+    // The first of them ends only the request: an interrupted reveal may have used the read, and what it brought exists nowhere else.
     const interrupt = new AbortController()
-    process.once('SIGINT', () => interrupt.abort())
+    for (const signal of STOP_SIGNALS) process.once(signal, () => interrupt.abort())
     await download(url, { all: options.all, raw: options.raw, password, signal: interrupt.signal })
   })
 

@@ -149,8 +149,8 @@ test('every command loads without require(esm), as on Node.js 22.0 to 22.11', as
   }
 })
 
-// Drives the checkbox prompt through a stand-in terminal. The keys come as
-// JSON; without any, the terminal goes away instead.
+// Drives the checkbox prompt through a stand-in terminal. The keys, or the name
+// of a signal, come as JSON; without any, the terminal goes away instead.
 const promptDriver = `
 import { PassThrough } from 'node:stream'
 const [index, directory, keys] = process.argv.slice(1)
@@ -165,7 +165,7 @@ const writeError = process.stderr.write.bind(process.stderr)
 process.stderr.write = (chunk, ...rest) => {
   if (!asked && String(chunk).includes('Which files should be saved?')) {
     asked = true
-    setImmediate(() => keys ? input.write(JSON.parse(keys)) : input.end())
+    setImmediate(() => !keys ? input.end() : keys.includes('SIG') ? process.emit(JSON.parse(keys)) : input.write(JSON.parse(keys)))
   }
   return writeError(chunk, ...rest)
 }
@@ -203,6 +203,9 @@ test('leaving the file prompt saves every file, and choosing none is no failure'
     ['\u0003', ['one.txt', 'two.txt'], left],
     ['\u0004', ['one.txt', 'two.txt'], left],
     ['', ['one.txt', 'two.txt'], left],
+    ['SIGHUP', ['one.txt', 'two.txt'], left],
+    ['SIGINT', ['one.txt', 'two.txt'], left],
+    ['SIGTERM', ['one.txt', 'two.txt'], left],
     ['a\r', [], /No file was saved\./],
   ]) {
     const directory = await temporaryDirectory(t)

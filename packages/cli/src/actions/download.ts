@@ -1,7 +1,8 @@
-import { constants } from 'node:fs'
+import { constants, fstatSync } from 'node:fs'
 import { lstat, mkdtemp, open, rm, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import prettyBytes from 'pretty-bytes'
 
 import type { NoteInfo } from '../shared/api.js'
@@ -104,21 +105,23 @@ async function createOutputFile(directory: string, name: string, data: Uint8Arra
   throw new Error(`could not choose an unused output name for ${escapeTerminalLine(name)}`)
 }
 
-/** Which files to keep. */
-type Choice =
-  | { save: 'these'; files: PrivateFile[] }
-  | { save: 'all'; because?: string }
-  | { save: 'none' }
+type Report = (line: string) => void
 
-async function askWhichFiles(files: readonly PrivateFile[]): Promise<Choice> {
-  // Readline takes Ctrl-D and the end of its input as the end of its work: it
-  // pauses the input, and the question would then wait forever.
+/** What ends a command from outside: a closed terminal, Ctrl-C, and `kill` or `timeout`. */
+const END_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
+
+/** Which files to keep. Whoever leaves the question keeps all of them, because the read is already spent. */
+async function askWhichFiles(files: readonly PrivateFile[], report: Report): Promise<readonly PrivateFile[]> {
   const left = new AbortController()
   const leave = () => left.abort()
+  // Readline takes Ctrl-D and the end of its input as the end of its work: it
+  // pauses the input, and the question would then wait forever.
   process.stdin.once('pause', leave)
+  // Not once(): the question brings a listener of its own, which ends the process if it is the only one left.
+  for (const signal of END_SIGNALS) process.on(signal, leave)
   try {
     const { default: checkbox } = await import('@inquirer/checkbox')
-    const chosen = await checkbox(
+    return await checkbox(
       {
         message: 'The note is already revealed. Which files should be saved?',
         choices: files.map((file) => ({
@@ -131,52 +134,51 @@ async function askWhichFiles(files: readonly PrivateFile[]): Promise<Choice> {
       // Drawn on stderr so that stdout carries nothing but note text.
       { output: process.stderr, signal: left.signal }
     )
-    return chosen.length === 0 ? { save: 'none' } : { save: 'these', files: chosen }
   } catch {
-    // The read is already spent: keeping every file beats losing all of them.
-    return { save: 'all', because: 'The question was not answered, so all files are saved.' }
+    report('The question was not answered, so all files are saved.')
+    return files
   } finally {
     process.stdin.off('pause', leave)
+    for (const signal of END_SIGNALS) process.off(signal, leave)
   }
 }
 
-function chooseFiles(files: readonly PrivateFile[], all: boolean): Choice | Promise<Choice> {
-  if (all) return { save: 'all' }
+async function chooseFiles(files: readonly PrivateFile[], mayAsk: boolean, report: Report): Promise<readonly PrivateFile[]> {
   // The question reads stdin and is drawn on stderr, so both must be terminals.
-  if (process.stdin.isTTY && process.stderr.isTTY) return askWhichFiles(files)
-  return { save: 'all', because: 'No terminal to ask which files to save, so all of them are saved, as with --all.' }
+  if (mayAsk && process.stdin.isTTY && process.stderr.isTTY) return askWhichFiles(files, report)
+  report('Nobody was asked which files to save, so all of them are saved, as with --all.')
+  return files
 }
 
-// The read is spent, so a file that `directory` cannot take is worth a second
-// place. Returns its path and what to tell about it.
-async function saveFile(file: PrivateFile, directory: string, secondDirectory: () => Promise<string>): Promise<{ path: string; report: string }> {
+async function saveFile(file: PrivateFile, directory: string, secondDirectory: () => Promise<string>): Promise<{ name: string; path: string }> {
   const name = localFileName(file.name)
   const data = decodeBase64Url(file.data)
   try {
-    const path = await createOutputFile(directory, name, data)
-    const local = basename(path)
-    return { path, report: local === file.name ? local : `${file.name} as ${local}` }
+    return { name: file.name, path: await createOutputFile(directory, name, data) }
   } catch (error) {
-    try {
-      const path = await createOutputFile(await secondDirectory(), name, data)
-      return { path, report: `${file.name} as ${path}, because it could not be saved here (${errorMessage(error)})` }
-    } catch (secondError) {
-      throw new Error(`${file.name} (${errorMessage(error)}; in the temporary directory: ${errorMessage(secondError)})`, { cause: error })
-    }
+    // The read is spent, so the file is worth a second place. That is still not where it was wanted.
+    const outcome = await secondDirectory().then((second) => createOutputFile(second, name, data)).then(
+      (path) => `it is now ${path}`,
+      (secondError: unknown) => `in the temporary directory: ${errorMessage(secondError)}`
+    )
+    throw new Error(`${file.name} (${errorMessage(error)}; ${outcome})`, { cause: error })
   }
 }
 
-/** Saves the files of a revealed note, reports each on stderr, and returns their paths. Asks which ones unless `all` is set. */
-export async function saveFiles(payload: PrivatePayload, all: boolean, directory = '.'): Promise<string[]> {
+/**
+ * Saves the files of a revealed note in `directory`, reports each, and returns their paths. Asks
+ * which ones unless `all` is set. If a file cannot be saved there, the error says where it is.
+ */
+export async function saveFiles(
+  payload: PrivatePayload,
+  all: boolean,
+  directory = '.',
+  { mayAsk = true, report = console.error }: { mayAsk?: boolean; report?: Report } = {}
+): Promise<string[]> {
   validatePayload(payload)
   if (payload.files.length === 0) return []
-  const choice = await chooseFiles(payload.files, all)
-  if (choice.save === 'none') {
-    console.error('No file was saved.')
-    return []
-  }
-  if (choice.save === 'all' && choice.because) console.error(choice.because)
-  const files = choice.save === 'these' ? choice.files : payload.files
+  const files = all ? payload.files : await chooseFiles(payload.files, mayAsk, report)
+  if (files.length === 0) report('No file was saved.')
 
   let created: Promise<string> | undefined
   const secondDirectory = () => (created ??= mkdtemp(join(tmpdir(), 'nyanbin-')))
@@ -184,7 +186,10 @@ export async function saveFiles(payload: PrivatePayload, all: boolean, directory
   const results = await Promise.allSettled(files.map((file) => saveFile(file, directory, secondDirectory)))
   const saved = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
   const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
-  for (const { report } of saved) console.error(`Saved: ${escapeTerminalLine(report)}`)
+  for (const { name, path } of saved) {
+    const local = basename(path)
+    report(`Saved: ${escapeTerminalLine(local === name ? name : `${name} as ${local}`)}`)
+  }
   if (failures.length > 0) throw new AggregateError(failures, `could not save ${failures.map(errorMessage).join(', ')}`)
   return saved.map(({ path }) => path)
 }
@@ -218,6 +223,44 @@ function chooseKey({ passwordProtected }: NoteInfo, secret?: Uint8Array, passwor
   return { kind: 'missing', reason: 'this link is incomplete: it is missing the secret after the #' }
 }
 
+/**
+ * Windows PowerShell can end a script at the first line on a redirected standard error, and then
+ * drops what it has not read yet of the text. So the text gets this head start before one.
+ */
+const HEAD_START_MS = process.platform === 'win32' ? 250 : 0
+
+/** Whether standard output keeps what is written there, whatever becomes of this process. A pipe does not: nobody has to read it to its end. */
+function isLasting(): boolean {
+  try {
+    return process.stdout.isTTY || fstatSync(process.stdout.fd).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** Hands over a revealed note. It exists nowhere else, so each part has to be safe before anything can end this process. */
+async function deliver(payload: PrivatePayload, all: boolean, raw: boolean): Promise<void> {
+  const failures: unknown[] = []
+  const attempt = (work: Promise<unknown>) => work.catch((error: unknown) => failures.push(error))
+  // Only note text goes to stdout; every status line goes to stderr.
+  const writeText = async () => { if (payload.text !== '') await writeNoteText(payload.text, raw) }
+  if (isLasting()) {
+    await attempt(writeText())
+    await attempt(saveFiles(payload, all))
+  } else {
+    // Whatever reads the text can keep it waiting, as a pager does, or end this process once it has read
+    // enough, as Select-Object does in Windows PowerShell. So the files come first, and without a question.
+    const reports: string[] = []
+    const report = process.stderr.isTTY ? console.error : (line: string) => reports.push(line)
+    await attempt(saveFiles(payload, all, '.', { mayAsk: false, report }))
+    await attempt(writeText())
+    if (!process.stderr.isTTY && reports.length + failures.length > 0) await sleep(HEAD_START_MS)
+    for (const line of reports) console.error(line)
+  }
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(errorMessage).join('; '))
+  if (failures.length === 1) throw failures[0]
+}
+
 export async function download(input: URL | string, options: DownloadOptions = {}): Promise<PrivatePayload> {
   const { api, id, secret } = await findNote(input, options.signal)
   // Info is passive: whatever makes the note impossible to open has to come out here, before the read is spent.
@@ -230,16 +273,6 @@ export async function download(input: URL | string, options: DownloadOptions = {
   const payload = await decryptPayload(envelope, { id, lifecycle: info.lifecycle, secret: key.secret, password: key.password }).catch((error: unknown) => {
     throw explained(error, 'Revealing the note consumed a read.')
   })
-
-  // Only note text goes to stdout; every status line goes to stderr.
-  const writeText = async () => { if (payload.text !== '') await writeNoteText(payload.text, options.raw ?? false) }
-  const save = async () => { await saveFiles(payload, options.all ?? false) }
-  // In a terminal the text comes first, before the question about the files. Whatever else reads it
-  // can keep it waiting, as a pager does, or end this process once it has read enough, as
-  // Select-Object does in Windows PowerShell. By then the files have to be saved.
-  const failures: unknown[] = []
-  for (const step of process.stdout.isTTY ? [writeText, save] : [save, writeText]) await step().catch((error: unknown) => failures.push(error))
-  if (failures.length > 1) throw new AggregateError(failures, failures.map(errorMessage).join('; '))
-  if (failures.length === 1) throw failures[0]
+  await deliver(payload, options.all ?? false, options.raw ?? false)
   return payload
 }

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 import { decryptPayload, parseNoteReference } from '../dist/index.js'
 import { parseDuration } from '../dist/utils/parsers.js'
-import { deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, withCtrlC } from './helpers.mjs'
+import { deleteToken, id, info, lifecycle, lost, runCli, startServer, status, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 const RESERVE = 'POST /api/notes/reserve'
 const COMMIT = `PUT /api/notes/${id}`
@@ -38,13 +38,15 @@ test('create prints the link and fails when nobody can say whether the note was 
   assert.match(result.stderr, /^could not reach the Nyanbin server .*\. The note may have been stored all the same$/m)
 })
 
-test('Ctrl-C while the server stores the note still prints its link', async (t) => {
-  let child
-  const server = await noteServer(t, { [COMMIT]: () => child.send('Ctrl-C') })
-  const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...withCtrlC, onStart: (started) => { child = started } })
-  assert.equal(result.code, 1)
-  assert.equal((await openCreated(server, result)).text, 'nya')
-  assert.match(result.stderr, /^the request was interrupted\. The note may have been stored all the same$/m)
+test('Ctrl-C or kill while the server stores the note still prints its link', async (t) => {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    let child
+    const server = await noteServer(t, { [COMMIT]: () => child.send(signal) })
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin], { ...withSignals, onStart: (started) => { child = started } })
+    assert.equal(result.code, 1)
+    assert.equal((await openCreated(server, result)).text, 'nya')
+    assert.match(result.stderr, /^the request was interrupted\. The note may have been stored all the same$/m)
+  }
 })
 
 test('create prints the link on stderr when stdout cannot be written', async (t) => {
@@ -59,9 +61,6 @@ test('create prints the link on stderr when stdout cannot be written', async (t)
   assert.match(result.stderr, new RegExp(`^Delete token: ${deleteToken}$`, 'm'))
 })
 
-// Makes standard error look like a terminal to the CLI, although it is a pipe.
-const onTerminal = { nodeArgs: ['--import', 'data:text/javascript,process.stderr.isTTY = true'] }
-
 test('create tells people when the note expires and how often it can be revealed', async (t) => {
   for (const [option, sent, answered, told] of [
     [[], 1, 1, 'once'],
@@ -70,7 +69,7 @@ test('create tells people when the note expires and how often it can be revealed
     [['--max-reads', 'unlimited'], 0, undefined, 'any number of times'],
   ]) {
     const server = await noteServer(t, { [RESERVE]: { id, deleteToken, lifecycle: { expiresAt: lifecycle.expiresAt, maxReads: answered } } })
-    const result = await runCli(['create', 'text', 'nya', '--server', server.origin, ...option], onTerminal)
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin, ...option], { nodeArgs: terminal('stderr') })
     assert.equal(result.code, 0, result.stderr)
     assert.equal(server.body(RESERVE).maxReads, sent)
     assert.match(result.stdout, TWO_LINES)
@@ -79,11 +78,15 @@ test('create tells people when the note expires and how often it can be revealed
 })
 
 test('a script gets the two lines of a new note and nothing on standard error', async (t) => {
-  const server = await noteServer(t)
-  const result = await runCli(['create', 'text', 'nya', '--server', server.origin])
-  assert.equal(result.code, 0)
-  assert.match(result.stdout, TWO_LINES)
-  assert.equal(result.stderr, '')
+  const directory = await temporaryDirectory(t)
+  await writeFile(join(directory, '.env'), 'nya')
+  for (const options of [[], ['--password', 'first\nsecond'], ['--file', '.env']]) {
+    const server = await noteServer(t)
+    const result = await runCli(['create', 'text', 'nya', '--server', server.origin, ...options], { cwd: directory })
+    assert.equal(result.code, 0)
+    assert.match(result.stdout, TWO_LINES)
+    assert.equal(result.stderr, '')
+  }
 })
 
 test('a duration is in seconds, or in the unit behind it', () => {
@@ -162,7 +165,7 @@ test('--password and --password-stdin are mutually exclusive', async () => {
 
 test('a password with a line break inside works, with a warning about the web app', async (t) => {
   const server = await noteServer(t)
-  const result = await runCli(['create', 'text', 'nya', '--password-stdin', '--server', server.origin], { input: 'first\nsecond\n' })
+  const result = await runCli(['create', 'text', 'nya', '--password-stdin', '--server', server.origin], { input: 'first\nsecond\n', nodeArgs: terminal('stderr') })
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stderr, /^Warning: .*line break.*web app/m)
   assert.equal((await openCreated(server, result, 'first\nsecond')).text, 'nya')
@@ -176,7 +179,7 @@ test('a file whose name is taken or not portable is attached under one that work
     await writeFile(join(directory, folder, 'report.txt'), folder)
   }
   await writeFile(join(directory, '.env'), 'three')
-  const result = await runCli(['create', 'file', 'one/report.txt', 'two/report.txt', '.env', '--server', server.origin], { cwd: directory })
+  const result = await runCli(['create', 'file', 'one/report.txt', 'two/report.txt', '.env', '--server', server.origin], { cwd: directory, nodeArgs: terminal('stderr') })
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stderr, /two.report\.txt is attached as report-2\.txt, because another file is named report\.txt\.$/m)
   assert.match(result.stderr, /\.env is attached as _env, because its own name is not portable\.$/m)

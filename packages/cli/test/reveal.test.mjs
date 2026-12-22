@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { open, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
 import { buildNoteUrl, buildShortUrl, encodeBase64Url, encryptPayload, saveFiles } from '../dist/index.js'
-import { deleteToken, id, info, lifecycle, lost, moveTemporary, runCli, startServer, temporaryDirectory, withCtrlC } from './helpers.mjs'
+import { deleteToken, id, info, lifecycle, lost, moveTemporary, recording, runCli, startServer, temporaryDirectory, terminal, withSignals } from './helpers.mjs'
 
 const INFO = `GET /api/notes/${id}`
 const REVEAL = `POST /api/notes/${id}/reveal`
@@ -62,11 +62,13 @@ test('a lost or damaged answer to the reveal says that the read may have been us
   assert.equal((await runCli(['open', refused.link])).stderr, 'Note not found\n')
 })
 
-test('Ctrl-C during the reveal says that the read may have been used', async (t) => {
-  let child
-  const server = await noteServer(t, note('nya'), { [REVEAL]: () => child.send('Ctrl-C') })
-  const result = await runCli(['open', server.link], { ...withCtrlC, onStart: (started) => { child = started } })
-  assert.deepEqual([result.code, result.stderr], [1, 'the request was interrupted. The read may have been used.\n'])
+test('Ctrl-C or kill during the reveal says that the read may have been used', async (t) => {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    let child
+    const server = await noteServer(t, note('nya'), { [REVEAL]: () => child.send(signal) })
+    const result = await runCli(['open', server.link], { ...withSignals, onStart: (started) => { child = started } })
+    assert.deepEqual([result.code, result.stderr], [1, 'the request was interrupted. The read may have been used.\n'])
+  }
 })
 
 test('a reader that stops early, or ends the command, does not stop the files from being saved', async (t) => {
@@ -76,25 +78,42 @@ test('a reader that stops early, or ends the command, does not stop the files fr
       const directory = await temporaryDirectory(t)
       const result = await runCli(['open', server.link], { cwd: directory, onStart: (child) => child.stdout.once('data', () => stop(child)) })
       assert.equal(result.code, code)
-      assert.match(result.stderr, /^Saved: cat\.txt$/m)
       assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
     }
   }
 })
 
-test('in a terminal the text comes before the files, and anywhere else after them', async (t) => {
-  for (const [nodeArgs, told] of [
-    [['--import', 'data:text/javascript,process.stdout.isTTY = true'], 'nya\nSaved: cat.txt\n'],
-    [[], 'Saved: cat.txt\nnya\n'],
+// At each of these lines something can end the command: a question that nobody answers, and in Windows
+// PowerShell any line on a redirected standard error. So the text has to be out before, or come next.
+test('the text is safe before anything is asked, and before anything is told that can end the command', async (t) => {
+  const text = (saved) => ['stdout', 'nya\n', saved]
+  const told = (line) => ['stderr', line, true]
+  const unasked = told('Nobody was asked which files to save, so all of them are saved, as with --all.\n')
+  const unanswered = told('The question was not answered, so all files are saved.\n')
+  const saved = told('Saved: cat.txt\n')
+  for (const [name, stdout, terminals, expected] of [
+    ['a terminal', 'pipe', ['stdin', 'stdout', 'stderr'], [text(false), 'question', unanswered, saved]],
+    ['a file, from a terminal', 'file', ['stdin', 'stderr'], [text(false), 'question', unanswered, saved]],
+    ['a pager in a terminal', 'pipe', ['stdin', 'stderr'], [unasked, saved, text(true)]],
+    ['a script that keeps the text', 'file', [], [text(false), unasked, saved]],
+    ['a script that reads the text', 'pipe', [], [text(true), unasked, saved]],
   ]) {
     const server = await noteServer(t, note('nya', [file('cat.txt', 'meow')]))
     const directory = await temporaryDirectory(t)
-    // One file for both streams shows their order.
-    const screen = await open(join(directory, 'screen'), 'a')
-    const result = await runCli(['open', server.link, '--all'], { cwd: directory, nodeArgs, stdio: ['pipe', screen.fd, screen.fd] })
-    await screen.close()
-    assert.equal(result.code, 0)
-    assert.equal(await readFile(join(directory, 'screen'), 'utf8'), told)
+    const output = await open(join(directory, 'output'), 'w')
+    const result = await runCli(['open', server.link], {
+      cwd: directory,
+      nodeArgs: [...(terminals.length > 0 ? terminal(...terminals) : []), ...recording],
+      stdio: ['pipe', stdout === 'file' ? output.fd : 'pipe', 'pipe'],
+    })
+    await output.close()
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(stdout === 'file' ? await readFile(join(directory, 'output'), 'utf8') : result.stdout, 'nya\n', name)
+    const order = (await readFile(join(directory, 'order'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+    assert.ok(expected.includes('question') === order.some(([, line]) => line.includes('Which files should be saved?')), name)
+    // The files appear between the lines about them, and the question redraws itself.
+    const steps = order.filter(([stream, line]) => stream === 'stdout' || /^(Nobody|The question|Saved)/.test(line)).map(([stream, line, exists]) => [stream, line, stream === 'stderr' || exists])
+    assert.deepEqual(steps, expected.filter((step) => step !== 'question'), name)
   }
 })
 
@@ -111,24 +130,25 @@ test('text that stdout cannot take goes to stderr, and the files are still saved
   assert.equal(await readFile(join(directory, 'cat.txt'), 'utf8'), 'meow')
 })
 
-test('a file that cannot be finished is removed and saved in a temporary directory instead', async (t) => {
-  const directory = await temporaryDirectory(t)
-  const reports = t.mock.method(console, 'error', () => {})
-  await fillDisk(t, 1)
-  const [path] = await saveFiles(note('', [file('cat.txt', 'meow')]), true, directory)
+// Saves a file that `directory` cannot take, and returns where the error says that it is.
+async function savedElsewhere(t, reason, directory) {
+  const error = await saveFiles(note('', [file('cat.txt', 'meow')]), true, directory).then(() => assert.fail('it was saved'), (cause) => cause)
+  const [, path] = new RegExp(`^could not save cat\\.txt \\(${reason}.*; it is now (.*)\\)$`).exec(error.message)
   t.after(() => rm(dirname(path), { recursive: true }))
-  assert.deepEqual(await readdir(directory), [])
-  assert.equal(await readFile(path, 'utf8'), 'meow')
   assert.equal(dirname(dirname(path)), tmpdir())
-  assert.match(reports.mock.calls[0].arguments[0], new RegExp(`^Saved: cat\\.txt as .*${basename(dirname(path))}.cat\\.txt, because .*ENOSPC`))
+  assert.equal(await readFile(path, 'utf8'), 'meow')
+}
+
+test('a file that cannot be finished is removed, and kept in a temporary directory instead', async (t) => {
+  const directory = await temporaryDirectory(t)
+  await fillDisk(t, 1)
+  await savedElsewhere(t, 'ENOSPC', directory)
+  assert.deepEqual(await readdir(directory), [])
 })
 
-test('files are saved even when the current directory is gone', async (t) => {
+test('files are kept even when the current directory is gone', async (t) => {
   t.mock.method(process, 'cwd', () => { throw new Error('ENOENT: no such file or directory, uv_cwd') })
-  t.mock.method(console, 'error', () => {})
-  const [path] = await saveFiles(note('', [file('cat.txt', 'meow')]), true)
-  t.after(() => rm(dirname(path), { recursive: true }))
-  assert.equal(await readFile(path, 'utf8'), 'meow')
+  await savedElsewhere(t, 'ENOENT')
 })
 
 test('a file that fits nowhere fails, and leaves nothing unfinished behind', async (t) => {

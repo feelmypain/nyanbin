@@ -28,6 +28,14 @@ export function explained(error: unknown, sentence: string): Error {
     : new Error(message, { cause: error })
 }
 
+/**
+ * Tells the person at the terminal something about a note they create. A script gets errors only:
+ * Windows PowerShell can end one at the first line on a redirected standard error, and then the link is lost.
+ */
+export function remark(text: string): void {
+  if (process.stderr.isTTY) console.error(text)
+}
+
 /** The part of a Node stream that writing needs, so that the package's types need no Node types. */
 export type Output = {
   write(text: string, done: (error?: Error | null) => void): unknown

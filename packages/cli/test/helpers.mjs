@@ -60,14 +60,31 @@ export async function startServer(t, routes) {
   return { origin: `http://127.0.0.1:${server.address().port}`, seen, body: (route) => seen.find((request) => request.route === route)?.body }
 }
 
+const preload = (code) => ['--import', `data:text/javascript,${encodeURIComponent(code)}`]
+
 /**
- * Options for runCli with which `child.send('Ctrl-C')` works as that key. On Windows no program can
- * press it for another one, so the CLI raises the signal itself when it is told to.
+ * Options for runCli with which `child.send('SIGINT')` works as Ctrl-C, and `child.send('SIGTERM')`
+ * as `kill`. On Windows no program can do that to another one, so the CLI raises the signal itself.
  */
-export const withCtrlC = {
+export const withSignals = {
   stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-  nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent("process.once('message', () => { process.disconnect(); process.emit('SIGINT') })")}`],
+  nodeArgs: preload("process.once('message', (signal) => { process.disconnect(); process.emit(signal) })"),
 }
+
+/** Makes these streams look like terminals to the CLI, although they are not. */
+export const terminal = (...streams) => preload(streams.map((name) => `process.${name}.isTTY = true`).join(';'))
+
+/** Lets the CLI note in a file `order` what it writes, in that order, and whether `cat.txt` exists by then. */
+export const recording = preload(`
+  import { appendFileSync, existsSync } from 'node:fs'
+  for (const name of ['stdout', 'stderr']) {
+    const { write } = process[name]
+    process[name].write = function (text, ...rest) {
+      appendFileSync('order', JSON.stringify([name, String(text), existsSync('cat.txt')]) + '\\n')
+      return write.call(this, text, ...rest)
+    }
+  }
+`)
 
 /** Runs the CLI to its end. Its streams are pipes, as in a script, unless `stdio` says otherwise. `input` is text, bytes or a stream. */
 export async function runCli(args, { cwd, input = '', stdio = ['pipe', 'pipe', 'pipe'], nodeArgs = [], onStart } = {}) {

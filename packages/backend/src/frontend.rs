@@ -4,7 +4,7 @@
 use axum::{
     body::Bytes,
     http::{
-        HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
         header::{
             ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG,
             IF_NONE_MATCH, LOCATION, VARY,
@@ -97,29 +97,30 @@ impl Frontend {
         self.files.contains_key(SHELL)
     }
 
-    pub fn respond(&self, method: &Method, path: &str, headers: &HeaderMap) -> Response {
+    pub fn respond(&self, method: &Method, address: &Uri, headers: &HeaderMap) -> Response {
         if method != Method::GET && method != Method::HEAD {
             return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, "GET, HEAD")]).into_response();
         }
-        match self.find(path) {
+        match self.find(address.path()) {
             Some(Found::File(file)) => file.respond(headers),
             Some(Found::Folder) => {
                 // Relative, so that it cannot lead to another host.
-                let name = path.rsplit('/').next().unwrap_or_default();
-                let location = [(LOCATION, format!("./{name}/"))];
-                (StatusCode::TEMPORARY_REDIRECT, location).into_response()
+                let name = address.path().rsplit('/').next().unwrap_or_default();
+                let query = address.query().map(|query| format!("?{query}"));
+                let location = format!("./{name}/{}", query.unwrap_or_default());
+                (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, location)]).into_response()
             }
             None => StatusCode::NOT_FOUND.into_response(),
         }
     }
 
-    /// The file itself, then the prerendered page (`/docs/api` is stored as
-    /// `/docs/api.html`), then the page of a folder that the operator has
-    /// added (`/legal/` is stored as `/legal/index.html`), then the shell, so
-    /// that the app's own routes open instead of giving a 404.
-    fn find(&self, path: &str) -> Option<Found<'_>> {
+    /// The file itself, then the page of a folder that the operator has added
+    /// (`/legal/` is stored as `/legal/index.html`), then the prerendered page
+    /// (`/docs/api` is stored as `/docs/api.html`), then the shell, so that
+    /// the app's own routes open instead of giving a 404.
+    fn find(&self, sent: &str) -> Option<Found<'_>> {
         // One file has many addresses: `/logo.png`, `/%6Cogo.png`, `//logo.png`.
-        let decoded = percent_decode_str(path).decode_utf8_lossy();
+        let decoded = percent_decode_str(sent).decode_utf8_lossy();
         let segments = decoded.split('/').filter(|segment| !segment.is_empty());
         let path: String = segments.flat_map(|segment| ["/", segment]).collect();
         let file = |path: &str| self.files.get(path).map(Found::File);
@@ -129,17 +130,12 @@ impl Frontend {
         if exact.is_some() || path.starts_with("/_app/") {
             return exact;
         }
-        let folder = || {
-            let page = file(&format!("{path}/index.html"))?;
-            Some(if decoded.ends_with('/') {
-                page
-            } else {
-                Found::Folder
-            })
-        };
-        file(&format!("{path}.html"))
-            .or_else(folder)
-            .or_else(|| file(SHELL))
+        match file(&format!("{path}/index.html")) {
+            Some(_) if !sent.ends_with('/') => Some(Found::Folder),
+            page => page
+                .or_else(|| file(&format!("{path}.html")))
+                .or_else(|| file(SHELL)),
+        }
     }
 }
 
@@ -287,7 +283,7 @@ mod tests {
             .iter()
             .map(|(name, value)| (name.clone(), HeaderValue::from_static(value)))
             .collect();
-        frontend.respond(&Method::GET, path, &headers)
+        frontend.respond(&Method::GET, &path.parse().unwrap(), &headers)
     }
 
     fn found<'a>(frontend: &'a Frontend, path: &str) -> &'a [u8] {
@@ -312,6 +308,7 @@ mod tests {
             ("/docs/api.html", "docs"),
             ("/legal/index.html", "legal"),
             ("/legal/terms.css", "style"),
+            ("/legal.html", "a file beside the folder"),
             ("/robots.txt", "robots"),
             ("/größe a+b.png", "logo"),
             ("/_app/immutable/a.js", "script"),
@@ -328,7 +325,10 @@ mod tests {
             ("/docs/api/", "docs"),
             ("/legal/", "legal"),
             ("/legal", "a slash is missing"),
+            ("/legal%2F", "a slash is missing"),
+            ("/legal%2F/", "legal"),
             ("/legal/index.html", "legal"),
+            ("/legal.html", "a file beside the folder"),
             ("/legal/terms.css", "style"),
             ("/legal/other", "shell"),
             ("/robots.txt", "robots"),
@@ -353,6 +353,10 @@ mod tests {
             ("/legal/eu", "./eu/"),
             ("/legal/%65u", "./%65u/"),
             ("//legal//eu", "./eu/"),
+            (
+                "/legal/eu?lang=de&to=//a.example/",
+                "./eu/?lang=de&to=//a.example/",
+            ),
         ] {
             let response = get(&app, path, &[]);
             assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
@@ -415,21 +419,21 @@ mod tests {
         for tags in ["\"other\", W/{}", "W/{}", "{}", "*"] {
             let tags = tags.replace("{}", strong);
             let headers = HeaderMap::from_iter([(IF_NONE_MATCH, tags.parse().unwrap())]);
-            let again = app.respond(&Method::GET, "/note/abc", &headers);
+            let again = app.respond(&Method::GET, &Uri::from_static("/note/abc"), &headers);
             assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{tags}");
             assert_eq!(again.headers().get(ETAG), Some(&etag));
             assert_eq!(header(&again, CACHE_CONTROL), "no-cache");
         }
         let changed = frontend(&[("/index.html", "new shell")]);
         let headers = HeaderMap::from_iter([(IF_NONE_MATCH, etag.clone())]);
-        let response = changed.respond(&Method::GET, "/", &headers);
+        let response = changed.respond(&Method::GET, &Uri::from_static("/"), &headers);
         assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[test]
     fn other_methods_are_refused_with_the_ones_allowed() {
         let app = frontend(&[("/index.html", "shell")]);
-        let response = app.respond(&Method::POST, "/", &HeaderMap::new());
+        let response = app.respond(&Method::POST, &Uri::from_static("/"), &HeaderMap::new());
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(header(&response, ALLOW), "GET, HEAD");
     }

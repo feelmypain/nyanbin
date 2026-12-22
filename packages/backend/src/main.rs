@@ -253,10 +253,9 @@ async fn shutdown_signal() {
 }
 
 async fn serve_frontend(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
-    let path = request.uri().path();
     state
         .frontend
-        .respond(request.method(), path, request.headers())
+        .respond(request.method(), request.uri(), request.headers())
 }
 
 /// Where the storage ledger stands with this server.

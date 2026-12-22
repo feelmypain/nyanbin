@@ -1,1 +1,3 @@
+# The same line endings everywhere: they are part of what the web app is built from.
+* text=auto eol=lf
 test/assets/** binary
